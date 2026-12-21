@@ -74,9 +74,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onTestNotification
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [githubRepo, setGithubRepo] = useState<string>(() => {
     try {
-      return localStorage.getItem('nota_github_repo') ?? '';
+      return localStorage.getItem('nota_github_repo') || 'AbbasZandi/nota-notes';
     } catch {
-      return '';
+      return 'AbbasZandi/nota-notes';
     }
   });
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -521,7 +521,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onTestNotification
                 dir="ltr"
                 value={githubRepo}
                 onChange={(e) => setGithubRepo(e.target.value)}
-                placeholder="username/nota-notes"
+                placeholder="AbbasZandi/nota-notes"
                 className="min-w-0 flex-1 rounded-lg border border-border bg-elevated px-2.5 py-1.5 text-xs outline-none focus:border-accent"
               />
               <button

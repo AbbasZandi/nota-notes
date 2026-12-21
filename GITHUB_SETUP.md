@@ -10,7 +10,7 @@ git init
 git add .
 git commit -m "Initial release of Nota v0.1.0"
 git branch -M main
-git remote add origin https://github.com/YOUR_USERNAME/nota-notes.git
+git remote add origin https://github.com/AbbasZandi/nota-notes.git
 git push -u origin main
 ```
 
