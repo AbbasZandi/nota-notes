@@ -1,0 +1,57 @@
+{
+  "app": {
+    "name": "Nota",
+    "subtitle": "Persian Smart Notebook",
+    "ready": "Ready"
+  },
+  "nav": {
+    "notebooks": "Notebooks",
+    "sections": "Sections",
+    "pages": "Pages",
+    "recycleBin": "Recycle Bin",
+    "search": "Search",
+    "settings": "Settings",
+    "sync": "Sync",
+    "quickNote": "Quick Note",
+    "toggleNotebooks": "Toggle Notebooks",
+    "togglePages": "Toggle Pages"
+  },
+  "actions": {
+    "newNotebook": "New Notebook",
+    "newSection": "New Section",
+    "newSectionGroup": "New Section Group",
+    "newPage": "New Page",
+    "newSubpage": "New Subpage",
+    "rename": "Rename",
+    "delete": "Delete",
+    "restore": "Restore",
+    "permanentDelete": "Delete Permanently",
+    "save": "Save",
+    "cancel": "Cancel",
+    "close": "Close",
+    "export": "Export",
+    "import": "Import"
+  },
+  "theme": {
+    "label": "Theme",
+    "light": "Light",
+    "dark": "Dark",
+    "system": "System"
+  },
+  "syncStatus": {
+    "offline": "Offline (Local)",
+    "synced": "Synced",
+    "syncing": "Syncing...",
+    "error": "Sync Error",
+    "disconnected": "Cloud Disconnected"
+  },
+  "editor": {
+    "untitledPage": "Untitled Page",
+    "addBlock": "Add Text Block",
+    "inkMode": "Ink Mode",
+    "textMode": "Text Mode",
+    "saved": "Saved",
+    "saving": "Saving...",
+    "emptyState": "Select a page or create a new one"
+  }
+}

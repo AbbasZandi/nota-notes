@@ -1,0 +1,332 @@
+@import '@fontsource/vazirmatn/400.css';
+@import '@fontsource/vazirmatn/500.css';
+@import '@fontsource/vazirmatn/600.css';
+@import '@fontsource/vazirmatn/700.css';
+@import 'tailwindcss';
+
+:root {
+  --bg-surface: #f8f9fb;
+  --bg-elevated: #ffffff;
+  --bg-muted: #eef1f6;
+  --text-ink: #171c26;
+  --text-muted: #5e6778;
+  --border-subtle: #dde2ec;
+  --accent: #6d28d9;
+  --accent-soft: #ede9fe;
+  --danger: #dc2626;
+}
+
+.dark {
+  --bg-surface: #11141b;
+  --bg-elevated: #181c26;
+  --bg-muted: #212634;
+  --text-ink: #f1f5f9;
+  --text-muted: #94a3b8;
+  --border-subtle: #2b3242;
+  --accent: #8b5cf6;
+  --accent-soft: #2e1f5e;
+  --danger: #ef4444;
+}
+
+@theme {
+  --color-surface: var(--bg-surface);
+  --color-elevated: var(--bg-elevated);
+  --color-muted: var(--bg-muted);
+  --color-ink: var(--text-ink);
+  --color-ink-muted: var(--text-muted);
+  --color-border: var(--border-subtle);
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-danger: var(--danger);
+  --font-sans: 'Vazirmatn', system-ui, -apple-system, 'Segoe UI', Tahoma, sans-serif;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  font-family: var(--font-sans);
+  background-color: var(--bg-surface);
+  color: var(--text-ink);
+}
+
+/* Hide scrollbars cleanly where custom scroll buttons are used */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Subtle scrollbars elsewhere */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--text-muted) 30%, transparent);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* TipTap RTL & Rich Typography Styles */
+.ProseMirror {
+  outline: none;
+  min-height: 1.55rem;
+  line-height: inherit;
+  font-size: inherit;
+  caret-color: var(--accent);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ProseMirror h1 {
+  font-size: 1.65rem;
+  font-weight: 700;
+  line-height: 1.4;
+  margin-block: 0.5rem 0.35rem;
+}
+
+.ProseMirror h2 {
+  font-size: 1.35rem;
+  font-weight: 700;
+  line-height: 1.45;
+  margin-block: 0.45rem 0.3rem;
+}
+
+.ProseMirror h3 {
+  font-size: 1.125rem;
+  font-weight: 600;
+  line-height: 1.5;
+  margin-block: 0.35rem 0.25rem;
+}
+
+.ProseMirror p {
+  margin-block: 0.08rem;
+}
+
+.ProseMirror ul:not([data-type='taskList']) {
+  list-style-type: disc;
+  padding-inline-start: 1.5rem;
+  margin-block: 0.35rem;
+}
+
+.ProseMirror ol {
+  list-style-type: decimal;
+  padding-inline-start: 1.5rem;
+  margin-block: 0.35rem;
+}
+
+.ProseMirror li {
+  margin-block: 0.15rem;
+}
+
+.ProseMirror blockquote {
+  border-inline-start: 3px solid var(--accent);
+  padding-inline-start: 0.85rem;
+  margin-block: 0.5rem;
+  color: var(--text-muted);
+  background-color: color-mix(in srgb, var(--accent-soft) 35%, transparent);
+  border-radius: 0.375rem;
+  padding-block: 0.25rem;
+}
+
+.ProseMirror code {
+  background-color: var(--bg-muted);
+  padding: 0.1rem 0.35rem;
+  border-radius: 0.3rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85em;
+}
+
+.ProseMirror pre {
+  background-color: var(--bg-muted);
+  padding: 0.75rem 1rem;
+  border-radius: 0.5rem;
+  overflow-x: auto;
+  margin-block: 0.5rem;
+  direction: ltr;
+  text-align: left;
+}
+
+.ProseMirror pre code {
+  background: transparent;
+  padding: 0;
+}
+
+.ProseMirror a {
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.ProseMirror hr {
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  margin-block: 0.75rem;
+}
+
+.ProseMirror p.is-editor-empty:first-child::before {
+  color: var(--text-muted);
+  content: attr(data-placeholder);
+  float: inline-start;
+  height: 0;
+  pointer-events: none;
+}
+
+.ProseMirror ul[data-type='taskList'] {
+  list-style: none;
+  padding-inline-start: 0;
+  margin-block: 0.35rem;
+}
+
+.ProseMirror ul[data-type='taskList'] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.ProseMirror ul[data-type='taskList'] li > label {
+  margin-top: 0.25rem;
+  user-select: none;
+}
+
+.ProseMirror table {
+  border-collapse: collapse;
+  width: 100%;
+  margin-block: 0.5rem;
+}
+
+.ProseMirror th,
+.ProseMirror td {
+  border: 1px solid var(--border-subtle);
+  padding: 0.375rem 0.5rem;
+  min-width: 3rem;
+}
+
+.ProseMirror th {
+  background-color: var(--bg-muted);
+  font-weight: 600;
+}
+
+/* Touch-friendly hit targets on coarse pointers (finger / stylus tablets) */
+@media (pointer: coarse) {
+  .touch-handle {
+    height: 2rem !important;
+    top: -2rem !important;
+    padding-inline: 0.5rem !important;
+    gap: 0.5rem !important;
+  }
+  .touch-handle button {
+    min-width: 1.75rem;
+    min-height: 1.75rem;
+  }
+  .touch-resize {
+    width: 1rem !important;
+    background-color: color-mix(in srgb, var(--accent) 35%, transparent) !important;
+  }
+  .ProseMirror {
+    min-height: 2rem;
+  }
+  .ProseMirror td,
+  .ProseMirror th {
+    min-width: 4rem;
+    padding: 0.55rem 0.6rem;
+  }
+}
+
+@media print {
+  html,
+  body,
+  #root,
+  main {
+    height: auto !important;
+    overflow: visible !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+}
+
+button:focus-visible,
+a:focus-visible,
+select:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 65%, transparent);
+  outline-offset: 2px;
+}
+
+@keyframes modalPop {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes fadeSlideDown {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes listEnter {
+  from {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ribbonEnter {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-modal-pop,
+  .animate-fade-slide,
+  .animate-list-enter,
+  .animate-ribbon-enter {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+.animate-modal-pop {
+  animation: modalPop 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-fade-slide {
+  animation: fadeSlideDown 150ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-list-enter {
+  animation: listEnter 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-ribbon-enter {
+  animation: ribbonEnter 170ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}

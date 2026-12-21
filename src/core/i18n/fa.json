@@ -1,0 +1,57 @@
+{
+  "app": {
+    "name": "نوتا",
+    "subtitle": "دفترچه یادداشت هوشمند فارسی (Nota)",
+    "ready": "آماده"
+  },
+  "nav": {
+    "notebooks": "دفترچه‌ها",
+    "sections": "بخش‌ها",
+    "pages": "صفحه‌ها",
+    "recycleBin": "سطل بازیافت",
+    "search": "جستجو",
+    "settings": "تنظیمات",
+    "sync": "همگام‌سازی",
+    "quickNote": "یادداشت سریع",
+    "toggleNotebooks": "نمایش/مخفی کردن دفترچه‌ها",
+    "togglePages": "نمایش/مخفی کردن صفحه‌ها"
+  },
+  "actions": {
+    "newNotebook": "دفترچه جدید",
+    "newSection": "بخش جدید",
+    "newSectionGroup": "گروه بخش جدید",
+    "newPage": "صفحه جدید",
+    "newSubpage": "زیرصفحه جدید",
+    "rename": "تغییر نام",
+    "delete": "حذف",
+    "restore": "بازیابی",
+    "permanentDelete": "حذف دائمی",
+    "save": "ذخیره",
+    "cancel": "انصراف",
+    "close": "بستن",
+    "export": "خروجی گرفتن",
+    "import": "وارد کردن"
+  },
+  "theme": {
+    "label": "پوسته",
+    "light": "روشن",
+    "dark": "تیره",
+    "system": "هماهنگ با سیستم"
+  },
+  "syncStatus": {
+    "offline": "آفلاین (ذخیره محلی)",
+    "synced": "همگام‌شده",
+    "syncing": "در حال همگام‌سازی...",
+    "error": "خطای همگام‌سازی",
+    "disconnected": "بدون اتصال ابری"
+  },
+  "editor": {
+    "untitledPage": "صفحه بدون عنوان",
+    "addBlock": "افزودن بلوک متن",
+    "inkMode": "حالت دست‌خط",
+    "textMode": "حالت متن",
+    "saved": "ذخیره شد",
+    "saving": "در حال ذخیره...",
+    "emptyState": "یک صفحه انتخاب کنید یا صفحه جدید بسازید"
+  }
+}

@@ -1,0 +1,977 @@
+import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { getStroke } from 'perfect-freehand';
+import { RotateCcw, RotateCw } from 'lucide-react';
+import { eraseStrokesAlongSweep } from '@core/ink/inkGeometry';
+import { snapInkPointsToGeometricShape } from '@core/ink/inkShapeSnap';
+import { createId, type InkStroke } from '@core/models/types';
+import type { InkTool } from './inkTypes';
+
+export interface InkCanvasHandle {
+  undo: () => void;
+  redo: () => void;
+  clearAll: () => void;
+  getTargetStrokes: () => InkStroke[];
+  removeStrokesByIds: (ids: Set<string>) => void;
+  beginExternalPenStroke: (nativeEvent: PointerEvent) => void;
+  canUndo: boolean;
+  canRedo: boolean;
+}
+
+function getSvgPathFromStroke(stroke: number[][]): string {
+  if (!stroke.length) return '';
+  const d = stroke.reduce<string[]>(
+    (acc, [x0, y0], i, arr) => {
+      const next = arr[(i + 1) % arr.length];
+      if (!next) return acc;
+      const [x1, y1] = next;
+      acc.push(
+        x0!.toFixed(1),
+        y0!.toFixed(1),
+        ((x0! + x1!) / 2).toFixed(1),
+        ((y0! + y1!) / 2).toFixed(1),
+      );
+      return acc;
+    },
+    ['M', stroke[0]![0]!.toFixed(1), stroke[0]![1]!.toFixed(1), 'Q'],
+  );
+  d.push('Z');
+  return d.join(' ');
+}
+
+const strokePathCache = new WeakMap<InkStroke, string>();
+
+function getCachedStrokePath(s: InkStroke): string {
+  const cached = strokePathCache.get(s);
+  if (cached !== undefined) return cached;
+  const pts =
+    s.points.length === 1
+      ? [s.points[0]!, [s.points[0]![0] + 0.2, s.points[0]![1] + 0.2, s.points[0]![2]] as [number, number, number]]
+      : s.points;
+  const path = getSvgPathFromStroke(
+    getStroke(pts, {
+      size: s.size,
+      thinning: 0.55,
+      smoothing: 0.5,
+      streamline: 0.5,
+    }),
+  );
+  strokePathCache.set(s, path);
+  return path;
+}
+
+function pointInPolygon(x: number, y: number, poly: [number, number][]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i]![0];
+    const yi = poly[i]![1];
+    const xj = poly[j]![0];
+    const yj = poly[j]![1];
+    const intersect = yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+interface InkCanvasProps {
+  pageId?: string;
+  strokes: InkStroke[];
+  active: boolean;
+  tool: InkTool;
+  color: string;
+  size: number;
+  palmRejection: boolean;
+  showRuler: boolean;
+  inkToShape?: boolean;
+  isDark?: boolean;
+  onChange: (strokes: InkStroke[], immediate?: boolean) => void;
+  onAutoExpand?: (x: number, y: number) => void;
+}
+
+const DEFAULT_RULER_WIDTH = 460;
+const RULER_HEIGHT = 52;
+
+export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
+  (
+    {
+      pageId,
+      strokes,
+      active,
+      tool,
+      color,
+      size,
+      palmRejection,
+      showRuler,
+      inkToShape = false,
+      isDark = false,
+      onChange,
+      onAutoExpand,
+    },
+    ref,
+  ) => {
+    const [draftPoints, setDraftPoints] = useState<[number, number, number][] | null>(null);
+    const draftPointsRef = useRef<[number, number, number][] | null>(null);
+    const [lassoPoly, setLassoPoly] = useState<[number, number][] | null>(null);
+    const lassoPolyRef = useRef<[number, number][] | null>(null);
+    const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+    const [lassoDelta, setLassoDelta] = useState<[number, number] | null>(null);
+    const lassoDeltaRef = useRef<[number, number] | null>(null);
+    const [eraserCursor, setEraserCursor] = useState<[number, number] | null>(null);
+
+    // OneNote-style Ruler state (center x, y, width, angleDeg) + multi-touch two-finger gesture tracking
+    const [ruler, setRuler] = useState({ x: 380, y: 240, width: DEFAULT_RULER_WIDTH, angle: 0 });
+    const rulerDrag = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+    const rulerResize = useRef<{
+      side: 'left' | 'right';
+      startX: number;
+      startY: number;
+      origW: number;
+    } | null>(null);
+    const rulerTouches = useRef<Map<number, { x: number; y: number }>>(new Map());
+    const lastTwoFingerAngle = useRef<number | null>(null);
+    const lastTwoFingerDist = useRef<number | null>(null);
+    const lastTwoFingerCenter = useRef<{ x: number; y: number } | null>(null);
+    const lockedRulerEdge = useRef<'top' | 'bottom' | null>(null);
+
+    const svgRef = useRef<SVGSVGElement | null>(null);
+    const activePenPointerId = useRef<number | null>(null);
+    const movingSelectionStart = useRef<[number, number] | null>(null);
+    const gestureStartStrokes = useRef<InkStroke[] | null>(null);
+    const liveStrokesRef = useRef<InkStroke[]>(strokes);
+    const lastErasePtRef = useRef<[number, number] | null>(null);
+    const gestureDirty = useRef(false);
+    const latestInkConfigRef = useRef({
+      strokes,
+      color,
+      size,
+      inkToShape,
+      onChange,
+      onAutoExpand,
+    });
+    latestInkConfigRef.current = {
+      strokes,
+      color,
+      size,
+      inkToShape,
+      onChange,
+      onAutoExpand,
+    };
+
+    if (!gestureStartStrokes.current) {
+      liveStrokesRef.current = strokes;
+    }
+    const twoFingerScroll = useRef<{ pointers: Map<number, { x: number; y: number }>; lastMidY: number | null; lastMidX: number | null }>({
+      pointers: new Map(),
+      lastMidY: null,
+      lastMidX: null,
+    });
+
+    useEffect(() => {
+      if (!showRuler || !svgRef.current) return;
+      const cw = svgRef.current.clientWidth;
+      if (cw > 0) {
+        setRuler((r) => {
+          const fitWidth = Math.max(240, Math.min(r.width, cw - 48));
+          const half = fitWidth / 2 + 16;
+          const clampedX = Math.max(half, Math.min(cw - half, r.x));
+          return { ...r, width: fitWidth, x: clampedX };
+        });
+      }
+    }, [showRuler]);
+
+    useEffect(() => {
+      setSelectedIds(new Set());
+      setLassoDelta(null);
+      lassoDeltaRef.current = null;
+      draftPointsRef.current = null;
+      setDraftPoints(null);
+      setLassoPoly(null);
+      lassoPolyRef.current = null;
+      setEraserCursor(null);
+      gestureStartStrokes.current = null;
+      lastErasePtRef.current = null;
+      gestureDirty.current = false;
+    }, [pageId]);
+
+    const commitStrokes = (next: InkStroke[]) => {
+      onChange(next, true);
+    };
+
+    const clearAll = () => {
+      if (strokes.length === 0) return;
+      commitStrokes([]);
+    };
+
+    const beginExternalPenStroke = (nativeEvent: PointerEvent) => {
+      const svgEl = svgRef.current;
+      if (!svgEl) return;
+      const computePt = (ev: PointerEvent, isStart: boolean): [number, number, number] => {
+        const rect = svgEl.getBoundingClientRect();
+        const scaleX = svgEl.clientWidth > 0 ? rect.width / svgEl.clientWidth : 1;
+        const scaleY = svgEl.clientHeight > 0 ? rect.height / svgEl.clientHeight : 1;
+        const rawX = (ev.clientX - rect.left) / scaleX;
+        const rawY = (ev.clientY - rect.top) / scaleY;
+        const [sx, sy] = projectOntoRuler(rawX, rawY, isStart);
+        return [sx, sy, ev.pressure > 0 ? ev.pressure : 0.5];
+      };
+
+      const targetPointerId = nativeEvent.pointerId;
+      activePenPointerId.current = targetPointerId;
+      const firstPt = computePt(nativeEvent, true);
+      latestInkConfigRef.current.onAutoExpand?.(firstPt[0], firstPt[1]);
+      const collected: [number, number, number][] = [firstPt];
+      setDraftPoints(collected);
+
+      const handleMove = (ev: PointerEvent) => {
+        if (ev.pointerId !== targetPointerId) return;
+        const pt = computePt(ev, false);
+        latestInkConfigRef.current.onAutoExpand?.(pt[0], pt[1]);
+        collected.push(pt);
+        setDraftPoints([...collected]);
+      };
+
+      const cleanup = () => {
+        window.removeEventListener('pointermove', handleMove);
+        window.removeEventListener('pointerup', handleUp);
+        window.removeEventListener('pointercancel', handleCancel);
+        lockedRulerEdge.current = null;
+        if (activePenPointerId.current === targetPointerId) {
+          activePenPointerId.current = null;
+        }
+      };
+
+      const handleUp = (ev: PointerEvent) => {
+        if (ev.pointerId !== targetPointerId) return;
+        cleanup();
+        if (collected.length >= 1) {
+          const cfg = latestInkConfigRef.current;
+          const snapped =
+            cfg.inkToShape && collected.length >= 6
+              ? snapInkPointsToGeometricShape(collected)
+              : null;
+          const finalPoints: [number, number, number][] =
+            snapped ??
+            (collected.length === 1
+              ? [collected[0]!, [collected[0]![0] + 0.2, collected[0]![1] + 0.2, collected[0]![2]]]
+              : collected);
+          const stroke: InkStroke = {
+            id: createId(),
+            tool: 'pen',
+            color: cfg.color,
+            size: cfg.size,
+            opacity: 1,
+            points: finalPoints,
+          };
+          cfg.onChange([...cfg.strokes, stroke], true);
+        }
+        setDraftPoints(null);
+      };
+
+      const handleCancel = (ev: PointerEvent) => {
+        if (ev.pointerId !== targetPointerId) return;
+        cleanup();
+        setDraftPoints(null);
+      };
+
+      window.addEventListener('pointermove', handleMove);
+      window.addEventListener('pointerup', handleUp);
+      window.addEventListener('pointercancel', handleCancel);
+    };
+
+    const getTargetStrokes = (): InkStroke[] => {
+      if (selectedIds.size > 0) {
+        const picked = strokes.filter((s) => selectedIds.has(s.id));
+        if (picked.length > 0) return picked;
+      }
+      return strokes;
+    };
+
+    const removeStrokesByIds = (ids: Set<string>) => {
+      if (ids.size === 0) return;
+      const next = strokes.filter((s) => !ids.has(s.id));
+      if (next.length !== strokes.length) {
+        commitStrokes(next);
+        setSelectedIds(new Set());
+      }
+    };
+
+    useImperativeHandle(ref, () => ({
+      undo: () => {},
+      redo: () => {},
+      clearAll,
+      getTargetStrokes,
+      removeStrokesByIds,
+      beginExternalPenStroke,
+      canUndo: false,
+      canRedo: false,
+    }));
+
+    const isDrawingToolActive = active && tool !== 'select';
+
+    const projectOntoRuler = (x: number, y: number, isStart: boolean): [number, number] => {
+      if (!showRuler) return [x, y];
+      const rad = (ruler.angle * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const dx = x - ruler.x;
+      const dy = y - ruler.y;
+      const along = dx * cos + dy * sin;
+      const perp = -dx * sin + dy * cos;
+      const halfW = ruler.width / 2;
+      const halfH = RULER_HEIGHT / 2;
+
+      if (isStart) {
+        if (Math.abs(along) <= halfW + 16) {
+          if (Math.abs(perp - -halfH) <= 22) lockedRulerEdge.current = 'top';
+          else if (Math.abs(perp - halfH) <= 22) lockedRulerEdge.current = 'bottom';
+          else lockedRulerEdge.current = null;
+        } else {
+          lockedRulerEdge.current = null;
+        }
+      }
+
+      if (lockedRulerEdge.current) {
+        const clampedAlong = Math.max(-halfW, Math.min(halfW, along));
+        const edgePerp = lockedRulerEdge.current === 'top' ? -halfH - 1 : halfH + 1;
+        return [
+          ruler.x + clampedAlong * cos - edgePerp * sin,
+          ruler.y + clampedAlong * sin + edgePerp * cos,
+        ];
+      }
+      return [x, y];
+    };
+
+    const getSvgScale = (): { scaleX: number; scaleY: number } => {
+      const svgEl = svgRef.current;
+      if (!svgEl) return { scaleX: 1, scaleY: 1 };
+      const rect = svgEl.getBoundingClientRect();
+      return {
+        scaleX: svgEl.clientWidth > 0 ? rect.width / svgEl.clientWidth : 1,
+        scaleY: svgEl.clientHeight > 0 ? rect.height / svgEl.clientHeight : 1,
+      };
+    };
+
+    const localPoint = (e: React.PointerEvent, isStart = false): [number, number, number] => {
+      const svgEl = svgRef.current!;
+      const rect = svgEl.getBoundingClientRect();
+      const { scaleX, scaleY } = getSvgScale();
+      const rawX = (e.clientX - rect.left) / scaleX;
+      const rawY = (e.clientY - rect.top) / scaleY;
+      const [sx, sy] =
+        tool === 'pen' || tool === 'highlighter'
+          ? projectOntoRuler(rawX, rawY, isStart)
+          : [rawX, rawY];
+      return [sx, sy, e.pressure > 0 ? e.pressure : 0.5];
+    };
+
+    useEffect(() => {
+      if (!active || selectedIds.size === 0) return;
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+        ) {
+          return;
+        }
+        e.preventDefault();
+        const next = strokes.filter((s) => !selectedIds.has(s.id));
+        if (next.length !== strokes.length) {
+          commitStrokes(next);
+          setSelectedIds(new Set());
+        }
+      };
+      window.addEventListener('keydown', onKey);
+      return () => window.removeEventListener('keydown', onKey);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [active, selectedIds, strokes]);
+
+    useEffect(() => {
+      const clearStuckPen = (ev: PointerEvent) => {
+        if (ev.pointerType === 'pen' && activePenPointerId.current === ev.pointerId) {
+          activePenPointerId.current = null;
+        }
+      };
+      const clearAllPen = () => {
+        activePenPointerId.current = null;
+      };
+      window.addEventListener('pointerup', clearStuckPen);
+      window.addEventListener('pointercancel', clearStuckPen);
+      window.addEventListener('blur', clearAllPen);
+      return () => {
+        window.removeEventListener('pointerup', clearStuckPen);
+        window.removeEventListener('pointercancel', clearStuckPen);
+        window.removeEventListener('blur', clearAllPen);
+      };
+    }, []);
+
+    const shouldRejectPalm = (e: React.PointerEvent): boolean => {
+      if (!palmRejection) return false;
+      if (e.pointerType === 'pen') {
+        activePenPointerId.current = e.pointerId;
+        return false;
+      }
+      if (e.pointerType === 'touch') {
+        if (activePenPointerId.current !== null) return true;
+        // Android thumbs/fingers often report 35-52px width in WebView; only reject actual palms (>58px).
+        if (e.width > 58 || e.height > 58) return true;
+      }
+      return false;
+    };
+
+    const eraserRadius = tool === 'eraser-point' ? 11 : 13;
+
+    const eraseAt = (x: number, y: number, mode: 'eraser-stroke' | 'eraser-point') => {
+      const prev = lastErasePtRef.current ?? [x, y];
+      lastErasePtRef.current = [x, y];
+      const baseRadius = mode === 'eraser-point' ? 11 : 13;
+      const res = eraseStrokesAlongSweep(
+        liveStrokesRef.current,
+        prev[0],
+        prev[1],
+        x,
+        y,
+        mode,
+        baseRadius,
+      );
+      if (res.changed) {
+        liveStrokesRef.current = res.strokes;
+        gestureDirty.current = true;
+        onChange(res.strokes);
+      }
+    };
+
+    const onPointerDown = (e: React.PointerEvent) => {
+      if (!isDrawingToolActive) return;
+      if (e.pointerType === 'touch') {
+        twoFingerScroll.current.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (twoFingerScroll.current.pointers.size >= 2) {
+          const pts = Array.from(twoFingerScroll.current.pointers.values());
+          twoFingerScroll.current.lastMidX = (pts[0]!.x + pts[1]!.x) / 2;
+          twoFingerScroll.current.lastMidY = (pts[0]!.y + pts[1]!.y) / 2;
+          draftPointsRef.current = null;
+          setDraftPoints(null);
+          return;
+        }
+      }
+      if (shouldRejectPalm(e)) return;
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      const pt = localPoint(e, true);
+      onAutoExpand?.(pt[0], pt[1]);
+
+      if (tool === 'eraser-stroke' || tool === 'eraser-point') {
+        gestureStartStrokes.current = strokes;
+        liveStrokesRef.current = strokes;
+        lastErasePtRef.current = [pt[0], pt[1]];
+        gestureDirty.current = false;
+        setEraserCursor([pt[0], pt[1]]);
+        eraseAt(pt[0], pt[1], tool);
+        return;
+      }
+
+      if (tool === 'lasso') {
+        if (selectedIds.size > 0) {
+          const hitSelected = strokes.some(
+            (s) =>
+              selectedIds.has(s.id) &&
+              s.points.some(([px, py]) => Math.hypot(px - pt[0], py - pt[1]) <= 22),
+          );
+          if (hitSelected) {
+            movingSelectionStart.current = [pt[0], pt[1]];
+            lassoDeltaRef.current = [0, 0];
+            setLassoDelta([0, 0]);
+            return;
+          }
+        }
+        setSelectedIds(new Set());
+        const initialPoly: [number, number][] = [[pt[0], pt[1]]];
+        lassoPolyRef.current = initialPoly;
+        setLassoPoly(initialPoly);
+        return;
+      }
+
+      draftPointsRef.current = [pt];
+      setDraftPoints([pt]);
+    };
+
+    const onPointerMove = (e: React.PointerEvent) => {
+      if (!isDrawingToolActive) return;
+      if (e.pointerType === 'touch' && twoFingerScroll.current.pointers.has(e.pointerId)) {
+        twoFingerScroll.current.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (twoFingerScroll.current.pointers.size >= 2) {
+          const pts = Array.from(twoFingerScroll.current.pointers.values());
+          const midX = (pts[0]!.x + pts[1]!.x) / 2;
+          const midY = (pts[0]!.y + pts[1]!.y) / 2;
+          if (twoFingerScroll.current.lastMidX !== null && twoFingerScroll.current.lastMidY !== null) {
+            const dx = twoFingerScroll.current.lastMidX - midX;
+            const dy = twoFingerScroll.current.lastMidY - midY;
+            const scroller = svgRef.current?.closest('.overflow-auto');
+            if (scroller) scroller.scrollBy(dx, dy);
+          }
+          twoFingerScroll.current.lastMidX = midX;
+          twoFingerScroll.current.lastMidY = midY;
+          return;
+        }
+      }
+      if (shouldRejectPalm(e)) return;
+      const pt = localPoint(e, false);
+      if (tool === 'eraser-stroke' || tool === 'eraser-point') {
+        setEraserCursor([pt[0], pt[1]]);
+        if (e.buttons > 0 || (e.pointerType !== 'mouse' && e.pressure > 0)) {
+          onAutoExpand?.(pt[0], pt[1]);
+          eraseAt(pt[0], pt[1], tool);
+        }
+        return;
+      }
+      if (e.buttons === 0 && e.pointerType === 'mouse') return;
+      onAutoExpand?.(pt[0], pt[1]);
+
+      if (tool === 'lasso') {
+        if (movingSelectionStart.current) {
+          const [sx, sy] = movingSelectionStart.current;
+          const nextDelta: [number, number] = [pt[0] - sx, pt[1] - sy];
+          lassoDeltaRef.current = nextDelta;
+          setLassoDelta(nextDelta);
+          return;
+        }
+        if (lassoPolyRef.current) {
+          const nextPoly: [number, number][] = [...lassoPolyRef.current, [pt[0], pt[1]]];
+          lassoPolyRef.current = nextPoly;
+          setLassoPoly(nextPoly);
+        }
+        return;
+      }
+
+      if (draftPointsRef.current) {
+        const nextPts = [...draftPointsRef.current, pt];
+        draftPointsRef.current = nextPts;
+        setDraftPoints(nextPts);
+      }
+    };
+
+    const resetPointerTracking = (e: React.PointerEvent) => {
+      if (e.pointerType === 'touch') {
+        twoFingerScroll.current.pointers.delete(e.pointerId);
+        if (twoFingerScroll.current.pointers.size < 2) {
+          twoFingerScroll.current.lastMidX = null;
+          twoFingerScroll.current.lastMidY = null;
+        }
+      }
+      lockedRulerEdge.current = null;
+      if (e.pointerType === 'pen' && activePenPointerId.current === e.pointerId) {
+        activePenPointerId.current = null;
+      }
+    };
+
+    const onPointerCancel = (e: React.PointerEvent) => {
+      resetPointerTracking(e);
+      if (gestureStartStrokes.current && gestureDirty.current) {
+        liveStrokesRef.current = gestureStartStrokes.current;
+        onChange(gestureStartStrokes.current);
+      }
+      gestureStartStrokes.current = null;
+      lastErasePtRef.current = null;
+      gestureDirty.current = false;
+      movingSelectionStart.current = null;
+      lassoDeltaRef.current = null;
+      lassoPolyRef.current = null;
+      setEraserCursor(null);
+      setLassoDelta(null);
+      setLassoPoly(null);
+      draftPointsRef.current = null;
+      setDraftPoints(null);
+    };
+
+    const onPointerUp = (e: React.PointerEvent) => {
+      resetPointerTracking(e);
+      if (!isDrawingToolActive) return;
+
+      if (tool === 'eraser-stroke' || tool === 'eraser-point') {
+        if (gestureStartStrokes.current && gestureDirty.current) {
+          onChange(liveStrokesRef.current, true);
+        }
+        gestureStartStrokes.current = null;
+        lastErasePtRef.current = null;
+        gestureDirty.current = false;
+        if (e.pointerType !== 'mouse') setEraserCursor(null);
+        return;
+      }
+
+      if (tool === 'lasso') {
+        if (movingSelectionStart.current) {
+          movingSelectionStart.current = null;
+          const delta = lassoDeltaRef.current;
+          lassoDeltaRef.current = null;
+          if (delta && (Math.abs(delta[0]) > 0.5 || Math.abs(delta[1]) > 0.5)) {
+            const [dx, dy] = delta;
+            commitStrokes(
+              strokes.map((s) =>
+                selectedIds.has(s.id)
+                  ? { ...s, points: s.points.map(([px, py, p]) => [px + dx, py + dy, p]) }
+                  : s,
+              ),
+            );
+          }
+          setLassoDelta(null);
+          return;
+        }
+        const poly = lassoPolyRef.current;
+        lassoPolyRef.current = null;
+        if (poly && poly.length > 2) {
+          const picked = new Set<string>();
+          for (const s of strokes) {
+            if (s.points.some(([px, py]) => pointInPolygon(px, py, poly))) {
+              picked.add(s.id);
+            }
+          }
+          setSelectedIds(picked);
+        }
+        setLassoPoly(null);
+        return;
+      }
+
+      const activeDraft = draftPointsRef.current ?? draftPoints;
+      draftPointsRef.current = null;
+      if (activeDraft && activeDraft.length >= 1) {
+        const snapped =
+          tool === 'pen' && inkToShape && activeDraft.length >= 6
+            ? snapInkPointsToGeometricShape(activeDraft)
+            : null;
+        const finalPoints: [number, number, number][] =
+          snapped ??
+          (activeDraft.length === 1
+            ? [
+                activeDraft[0]!,
+                [activeDraft[0]![0] + 0.2, activeDraft[0]![1] + 0.2, activeDraft[0]![2]],
+              ]
+            : activeDraft);
+        const stroke: InkStroke = {
+          id: createId(),
+          tool: tool === 'highlighter' ? 'highlighter' : 'pen',
+          color,
+          size: tool === 'highlighter' ? Math.max(12, size * 2.5) : size,
+          opacity: tool === 'highlighter' ? 0.35 : 1,
+          points: finalPoints,
+        };
+        commitStrokes([...strokes, stroke]);
+      }
+      setDraftPoints(null);
+    };
+
+    const resolveDisplayColor = (c: string): string => {
+      if (isDark && c.toLowerCase() === '#171c26') return '#f8fafc';
+      if (!isDark && c.toLowerCase() === '#f8fafc') return '#171c26';
+      return c;
+    };
+
+    const renderedPaths = useMemo(
+      () =>
+        strokes.map((s) => {
+          const lower = s.color.toLowerCase();
+          const displayColor =
+            isDark && lower === '#171c26'
+              ? '#f8fafc'
+              : !isDark && lower === '#f8fafc'
+                ? '#171c26'
+                : s.color;
+          return {
+            stroke: s,
+            displayColor,
+            d: getCachedStrokePath(s),
+          };
+        }),
+      [strokes, isDark],
+    );
+
+    const draftPath = useMemo(() => {
+      if (!draftPoints || draftPoints.length === 0) return '';
+      const pts =
+        draftPoints.length === 1
+          ? [
+              draftPoints[0]!,
+              [draftPoints[0]![0] + 0.2, draftPoints[0]![1] + 0.2, draftPoints[0]![2]] as [
+                number,
+                number,
+                number,
+              ],
+            ]
+          : draftPoints;
+      return getSvgPathFromStroke(
+        getStroke(pts, {
+          size: tool === 'highlighter' ? Math.max(12, size * 2.5) : size,
+          thinning: 0.55,
+          smoothing: 0.5,
+          streamline: 0.5,
+        }),
+      );
+    }, [draftPoints, size, tool]);
+
+    return (
+      <>
+        <svg
+          ref={svgRef}
+          aria-label="بوم دست‌خط"
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerCancel}
+          onPointerLeave={() => setEraserCursor(null)}
+          className={`absolute inset-0 h-full w-full ${
+            isDrawingToolActive ? 'z-40 cursor-crosshair touch-none' : 'pointer-events-none z-10'
+          }`}
+        >
+          {renderedPaths.map(({ stroke, displayColor, d }) => (
+            <path
+              key={stroke.id}
+              d={d}
+              fill={displayColor}
+              fillOpacity={stroke.opacity}
+              transform={
+                selectedIds.has(stroke.id) && lassoDelta
+                  ? `translate(${lassoDelta[0]}, ${lassoDelta[1]})`
+                  : undefined
+              }
+              stroke={selectedIds.has(stroke.id) ? '#7c3aed' : 'none'}
+              strokeWidth={selectedIds.has(stroke.id) ? 1.5 : 0}
+            />
+          ))}
+          {draftPath && (
+            <path
+              d={draftPath}
+              fill={resolveDisplayColor(color)}
+              fillOpacity={tool === 'highlighter' ? 0.35 : 1}
+            />
+          )}
+          {lassoPoly && lassoPoly.length > 1 && (
+            <polygon
+              points={lassoPoly.map(([x, y]) => `${x},${y}`).join(' ')}
+              fill="rgba(124, 58, 237, 0.1)"
+              stroke="#7c3aed"
+              strokeDasharray="4 4"
+              strokeWidth={1.5}
+            />
+          )}
+          {isDrawingToolActive &&
+            (tool === 'eraser-point' || tool === 'eraser-stroke') &&
+            eraserCursor && (
+              <circle
+                cx={eraserCursor[0]}
+                cy={eraserCursor[1]}
+                r={eraserRadius}
+                fill={
+                  tool === 'eraser-point'
+                    ? 'rgba(236, 72, 153, 0.12)'
+                    : 'rgba(244, 63, 94, 0.10)'
+                }
+                stroke={tool === 'eraser-point' ? '#ec4899' : '#f43f5e'}
+                strokeWidth={1.5}
+                strokeDasharray={tool === 'eraser-stroke' ? '3 2' : undefined}
+                pointerEvents="none"
+              />
+            )}
+        </svg>
+
+        {/* Interactive Translucent OneNote Straightedge Ruler (two-finger rotate/move, scroll wheel, +/-15°) */}
+        {showRuler && (
+          <div
+            onWheel={(e) => {
+              e.preventDefault();
+              const step = e.deltaY > 0 ? 5 : -5;
+              setRuler((r) => ({ ...r, angle: (r.angle + step + 360) % 360 }));
+            }}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                // ignore
+              }
+              rulerTouches.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+              if (rulerTouches.current.size === 2) {
+                const pts = Array.from(rulerTouches.current.values());
+                const [p1, p2] = [pts[0]!, pts[1]!];
+                lastTwoFingerAngle.current = (Math.atan2(p2.y - p1.y, p2.x - p1.x) * 180) / Math.PI;
+                lastTwoFingerDist.current = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+                lastTwoFingerCenter.current = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
+                rulerDrag.current = null;
+              } else {
+                rulerDrag.current = {
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  origX: ruler.x,
+                  origY: ruler.y,
+                };
+              }
+            }}
+            onPointerMove={(e) => {
+              const { scaleX, scaleY } = getSvgScale();
+              if (rulerResize.current) {
+                const rr = rulerResize.current;
+                const dx = (e.clientX - rr.startX) / scaleX;
+                const dy = (e.clientY - rr.startY) / scaleY;
+                const rad = (ruler.angle * Math.PI) / 180;
+                const along = dx * Math.cos(rad) + dy * Math.sin(rad);
+                const delta = rr.side === 'right' ? along * 2 : -along * 2;
+                setRuler((r) => ({
+                  ...r,
+                  width: Math.max(220, Math.min(900, rr.origW + delta)),
+                }));
+                return;
+              }
+              if (rulerTouches.current.has(e.pointerId)) {
+                rulerTouches.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+              }
+              if (rulerTouches.current.size === 2) {
+                const pts = Array.from(rulerTouches.current.values());
+                const [p1, p2] = [pts[0]!, pts[1]!];
+                const angle = (Math.atan2(p2.y - p1.y, p2.x - p1.x) * 180) / Math.PI;
+                const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+                const center = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
+                const dAngle =
+                  lastTwoFingerAngle.current !== null ? angle - lastTwoFingerAngle.current : 0;
+                const dDist =
+                  lastTwoFingerDist.current !== null
+                    ? (dist - lastTwoFingerDist.current) / scaleX
+                    : 0;
+                const dx =
+                  lastTwoFingerCenter.current !== null
+                    ? (center.x - lastTwoFingerCenter.current.x) / scaleX
+                    : 0;
+                const dy =
+                  lastTwoFingerCenter.current !== null
+                    ? (center.y - lastTwoFingerCenter.current.y) / scaleY
+                    : 0;
+                lastTwoFingerAngle.current = angle;
+                lastTwoFingerDist.current = dist;
+                lastTwoFingerCenter.current = center;
+                setRuler((r) => ({
+                  x: r.x + dx,
+                  y: r.y + dy,
+                  width: Math.max(220, Math.min(900, Math.round(r.width + dDist))),
+                  angle: Math.round((r.angle + dAngle + 360) % 360),
+                }));
+                return;
+              }
+              const rd = rulerDrag.current;
+              if (!rd) return;
+              setRuler((r) => ({
+                ...r,
+                x: rd.origX + (e.clientX - rd.startX) / scaleX,
+                y: rd.origY + (e.clientY - rd.startY) / scaleY,
+              }));
+            }}
+            onPointerUp={(e) => {
+              rulerTouches.current.delete(e.pointerId);
+              if (rulerTouches.current.size < 2) {
+                lastTwoFingerAngle.current = null;
+                lastTwoFingerDist.current = null;
+                lastTwoFingerCenter.current = null;
+              }
+              rulerDrag.current = null;
+              rulerResize.current = null;
+            }}
+            onPointerCancel={(e) => {
+              rulerTouches.current.delete(e.pointerId);
+              lastTwoFingerAngle.current = null;
+              lastTwoFingerDist.current = null;
+              lastTwoFingerCenter.current = null;
+              rulerDrag.current = null;
+              rulerResize.current = null;
+            }}
+            style={{
+              position: 'absolute',
+              left: ruler.x - ruler.width / 2,
+              top: ruler.y - RULER_HEIGHT / 2,
+              width: ruler.width,
+              height: RULER_HEIGHT,
+              transform: `rotate(${ruler.angle}deg)`,
+            }}
+            className="no-print z-[45] flex touch-none cursor-grab select-none items-center justify-between rounded-lg border border-border/80 bg-elevated/55 px-4 shadow-lg backdrop-blur-md transition-opacity duration-150 active:cursor-grabbing"
+          >
+            {/* Physical Left/Right Touch/Mouse Resize Handles matching Ruler physical left coord */}
+            <div
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore
+                }
+                rulerResize.current = {
+                  side: 'left',
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  origW: ruler.width,
+                };
+              }}
+              className="absolute inset-y-1 left-0 w-3.5 touch-none cursor-ew-resize rounded-l-lg hover:bg-accent/30"
+              title="تغییر طول خط‌کش"
+            />
+            <div
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore
+                }
+                rulerResize.current = {
+                  side: 'right',
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  origW: ruler.width,
+                };
+              }}
+              className="absolute inset-y-1 right-0 w-3.5 touch-none cursor-ew-resize rounded-r-lg hover:bg-accent/30"
+              title="تغییر طول خط‌کش"
+            />
+            <div
+              className="pointer-events-none absolute inset-x-3 top-0 h-2.5 opacity-55"
+              style={{
+                backgroundImage:
+                  'repeating-linear-gradient(to right, currentColor 0 1px, transparent 1px 10px)',
+              }}
+            />
+            <div
+              className="pointer-events-none absolute inset-x-3 bottom-0 h-2.5 opacity-55"
+              style={{
+                backgroundImage:
+                  'repeating-linear-gradient(to right, currentColor 0 1px, transparent 1px 10px)',
+              }}
+            />
+
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => setRuler((r) => ({ ...r, angle: (r.angle - 15 + 360) % 360 }))}
+              className="flex h-7 w-7 items-center justify-center rounded-md bg-surface/80 text-ink hover:bg-muted"
+              title="چرخش ۱۵- درجه"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </button>
+
+            <div className="flex items-center gap-2 rounded-full bg-surface/85 px-3 py-0.5 text-[11px] font-medium text-ink shadow-xs">
+              <span>خط‌کش</span>
+              <span>•</span>
+              <span dir="ltr">{ruler.angle}°</span>
+            </div>
+
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => setRuler((r) => ({ ...r, angle: (r.angle + 15) % 360 }))}
+              className="flex h-7 w-7 items-center justify-center rounded-md bg-surface/80 text-ink hover:bg-muted"
+              title="چرخش ۱۵+ درجه"
+            >
+              <RotateCw className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+      </>
+    );
+  },
+);

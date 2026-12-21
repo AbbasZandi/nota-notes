@@ -1,0 +1,420 @@
+use serde::Serialize;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Manager, State};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncHostStatus {
+    pub running: bool,
+    pub port: u16,
+    pub token: String,
+    pub local_url: String,
+    pub sync_code: String,
+    pub all_urls: Vec<String>,
+}
+
+pub struct RunningHost {
+    stop_flag: Arc<AtomicBool>,
+    port: u16,
+    token: String,
+    local_ip: String,
+    all_ips: Vec<String>,
+}
+
+pub struct SyncHostState(pub Mutex<Option<RunningHost>>);
+
+fn ip_priority(ip: &str) -> u8 {
+    if ip.starts_with("192.168.") {
+        0
+    } else if ip.starts_with("10.") {
+        1
+    } else if let Some(rest) = ip.strip_prefix("172.") {
+        let second = rest
+            .split('.')
+            .next()
+            .and_then(|s| s.parse::<u8>().ok())
+            .unwrap_or(0);
+        if (16..=31).contains(&second) {
+            2
+        } else {
+            4
+        }
+    } else {
+        3
+    }
+}
+
+fn is_usable_lan_ip(ip: &str) -> bool {
+    let parts: Vec<u8> = ip.split('.').filter_map(|p| p.parse::<u8>().ok()).collect();
+    if parts.len() != 4 {
+        return false;
+    }
+    if parts[0] == 127 || parts[0] == 0 {
+        return false;
+    }
+    // Skip link-local 169.254.x.x and common fake-IP VPN ranges (198.18/15)
+    if parts[0] == 169 && parts[1] == 254 {
+        return false;
+    }
+    if parts[0] == 198 && (parts[1] == 18 || parts[1] == 19) {
+        return false;
+    }
+    true
+}
+
+fn detect_local_ipv4s() -> Vec<String> {
+    let mut ips: Vec<String> = Vec::new();
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(out) = std::process::Command::new("ipconfig")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                if !line.contains("IPv4") {
+                    continue;
+                }
+                if let Some((_, rhs)) = line.split_once(':') {
+                    let candidate = rhs
+                        .trim()
+                        .trim_end_matches("(Preferred)")
+                        .trim()
+                        .to_string();
+                    if is_usable_lan_ip(&candidate) && !ips.contains(&candidate) {
+                        ips.push(candidate);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("8.8.8.8:80").is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                let ip = addr.ip().to_string();
+                if is_usable_lan_ip(&ip) && !ips.contains(&ip) {
+                    ips.push(ip);
+                }
+            }
+        }
+    }
+
+    ips.sort_by_key(|ip| ip_priority(ip));
+    if ips.is_empty() {
+        ips.push("127.0.0.1".to_string());
+    }
+    ips
+}
+
+fn sanitize_rel_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim_start_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for comp in Path::new(trimmed).components() {
+        match comp {
+            Component::Normal(seg) => out.push(seg),
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+fn collect_files(root: &Path, current: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(current) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_files(root, &path, out);
+        } else if path.is_file() {
+            if let Ok(rel) = path.strip_prefix(root) {
+                let norm = rel.to_string_lossy().replace('\\', "/");
+                out.push(norm);
+            }
+        }
+    }
+}
+
+fn write_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) {
+    let header = format!(
+        "HTTP/1.1 {status}\r\n\
+         Content-Type: {content_type}\r\n\
+         Content-Length: {}\r\n\
+         Access-Control-Allow-Origin: *\r\n\
+         Access-Control-Allow-Methods: GET, PUT, DELETE, OPTIONS\r\n\
+         Access-Control-Allow-Headers: Content-Type, X-Yadnameh-Token\r\n\
+         Connection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(body);
+    let _ = stream.flush();
+}
+
+fn handle_client(mut stream: TcpStream, sync_root: &Path, expected_token: &str) {
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(15)));
+    let mut buf = Vec::with_capacity(8192);
+    let mut tmp = [0u8; 8192];
+    let header_end;
+
+    loop {
+        match stream.read(&mut tmp) {
+            Ok(0) => return,
+            Ok(n) => {
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    header_end = pos + 4;
+                    break;
+                }
+                if buf.len() > 65_536 {
+                    write_response(&mut stream, "431 Request Header Fields Too Large", "text/plain", b"Header too large");
+                    return;
+                }
+            }
+            Err(_) => return,
+        }
+    }
+
+    let header_str = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+    let mut lines = header_str.lines();
+    let Some(req_line) = lines.next() else {
+        return;
+    };
+    let parts: Vec<&str> = req_line.split_whitespace().collect();
+    if parts.len() < 2 {
+        return;
+    }
+    let method = parts[0].to_string();
+    let target = parts[1].to_string();
+
+    if method == "OPTIONS" {
+        write_response(&mut stream, "204 No Content", "text/plain", b"");
+        return;
+    }
+
+    let mut content_length: usize = 0;
+    let mut provided_token = String::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            let kl = k.trim().to_ascii_lowercase();
+            let val = v.trim();
+            if kl == "content-length" {
+                content_length = val.parse().unwrap_or(0);
+            } else if kl == "x-yadnameh-token" {
+                provided_token = val.to_string();
+            }
+        }
+    }
+
+    if provided_token != expected_token {
+        write_response(&mut stream, "401 Unauthorized", "application/json", br#"{"error":"unauthorized"}"#);
+        return;
+    }
+
+    // Read remaining request body if needed (max 64 MB)
+    if content_length > 64 * 1024 * 1024 {
+        write_response(&mut stream, "413 Payload Too Large", "text/plain", b"Too large");
+        return;
+    }
+    while buf.len() < header_end + content_length {
+        match stream.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+            Err(_) => return,
+        }
+    }
+    let body = &buf[header_end..std::cmp::min(buf.len(), header_end + content_length)];
+
+    let path_only = target.split('?').next().unwrap_or(&target);
+
+    if path_only == "/health" && method == "GET" {
+        write_response(&mut stream, "200 OK", "application/json", br#"{"ok":true,"app":"nota"}"#);
+        return;
+    }
+
+    if path_only == "/sync/list" && method == "GET" {
+        let prefix = target
+            .split_once("prefix=")
+            .map(|(_, v)| v.split('&').next().unwrap_or(""))
+            .unwrap_or("")
+            .trim_matches('/');
+        let base = if prefix.is_empty() {
+            sync_root.to_path_buf()
+        } else if let Some(rel) = sanitize_rel_path(prefix) {
+            sync_root.join(rel)
+        } else {
+            write_response(&mut stream, "400 Bad Request", "text/plain", b"Invalid prefix");
+            return;
+        };
+        let mut files = Vec::new();
+        if base.exists() {
+            collect_files(sync_root, &base, &mut files);
+        }
+        let json = serde_json::to_vec(&files).unwrap_or_else(|_| b"[]".to_vec());
+        write_response(&mut stream, "200 OK", "application/json", &json);
+        return;
+    }
+
+    if let Some(raw_rel) = path_only.strip_prefix("/sync/file/") {
+        let Some(rel) = sanitize_rel_path(raw_rel) else {
+            write_response(&mut stream, "400 Bad Request", "text/plain", b"Invalid path");
+            return;
+        };
+        let full_path = sync_root.join(rel);
+        match method.as_str() {
+            "GET" => match fs::read(&full_path) {
+                Ok(bytes) => write_response(&mut stream, "200 OK", "application/octet-stream", &bytes),
+                Err(_) => write_response(&mut stream, "404 Not Found", "text/plain", b"Not found"),
+            },
+            "PUT" => {
+                if let Some(parent) = full_path.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let tmp_path = full_path.with_extension("tmp");
+                let write_res = fs::write(&tmp_path, body)
+                    .and_then(|_| fs::rename(&tmp_path, &full_path));
+                match write_res {
+                    Ok(_) => write_response(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#),
+                    Err(_) => {
+                        let _ = fs::remove_file(&tmp_path);
+                        write_response(&mut stream, "500 Internal Server Error", "text/plain", b"Write error");
+                    }
+                }
+            }
+            "DELETE" => {
+                let _ = fs::remove_file(&full_path);
+                write_response(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
+            }
+            _ => write_response(&mut stream, "405 Method Not Allowed", "text/plain", b"Method not allowed"),
+        }
+        return;
+    }
+
+    write_response(&mut stream, "404 Not Found", "text/plain", b"Not found");
+}
+
+fn build_status(running: &Option<RunningHost>) -> SyncHostStatus {
+    if let Some(h) = running {
+        let local_url = format!("http://{}:{}", h.local_ip, h.port);
+        let sync_code = format!("{}|{}", local_url, h.token);
+        let all_urls = h
+            .all_ips
+            .iter()
+            .map(|ip| format!("http://{}:{}", ip, h.port))
+            .collect();
+        SyncHostStatus {
+            running: true,
+            port: h.port,
+            token: h.token.clone(),
+            local_url,
+            sync_code,
+            all_urls,
+        }
+    } else {
+        SyncHostStatus {
+            running: false,
+            port: 17845,
+            token: String::new(),
+            local_url: String::new(),
+            sync_code: String::new(),
+            all_urls: Vec::new(),
+        }
+    }
+}
+
+#[tauri::command]
+pub fn sync_host_status(state: State<'_, SyncHostState>) -> Result<SyncHostStatus, String> {
+    let guard = state.0.lock().map_err(|_| "Sync host lock poisoned".to_string())?;
+    Ok(build_status(&guard))
+}
+
+#[tauri::command]
+pub fn sync_host_start(
+    app: AppHandle,
+    state: State<'_, SyncHostState>,
+    port: Option<u16>,
+    custom_token: Option<String>,
+) -> Result<SyncHostStatus, String> {
+    let mut guard = state.0.lock().map_err(|_| "Sync host lock poisoned".to_string())?;
+    if guard.is_some() {
+        return Ok(build_status(&guard));
+    }
+
+    let app_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Cannot resolve app_data_dir: {e}"))?;
+    let sync_root = app_dir.join("host_sync_vault");
+    fs::create_dir_all(&sync_root).map_err(|e| format!("Cannot create sync vault dir: {e}"))?;
+
+    let bind_port = port.unwrap_or(17845);
+    let listener = TcpListener::bind(("0.0.0.0", bind_port))
+        .or_else(|_| TcpListener::bind(("0.0.0.0", 0)))
+        .map_err(|e| format!("Cannot start sync host server: {e}"))?;
+    let actual_port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("Cannot set nonblocking: {e}"))?;
+
+    let token = custom_token
+        .map(|t| t.trim().to_string())
+        .filter(|t| t.len() >= 6)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()[..12].to_string());
+    let all_ips = detect_local_ipv4s();
+    let local_ip = all_ips
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop_flag);
+    let thread_token = token.clone();
+
+    std::thread::spawn(move || {
+        while !thread_stop.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let root = sync_root.clone();
+                    let tok = thread_token.clone();
+                    std::thread::spawn(move || {
+                        handle_client(stream, &root, &tok);
+                    });
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    *guard = Some(RunningHost {
+        stop_flag,
+        port: actual_port,
+        token,
+        local_ip,
+        all_ips,
+    });
+    Ok(build_status(&guard))
+}
+
+#[tauri::command]
+pub fn sync_host_stop(state: State<'_, SyncHostState>) -> Result<SyncHostStatus, String> {
+    let mut guard = state.0.lock().map_err(|_| "Sync host lock poisoned".to_string())?;
+    if let Some(h) = guard.take() {
+        h.stop_flag.store(true, Ordering::Relaxed);
+    }
+    Ok(build_status(&guard))
+}

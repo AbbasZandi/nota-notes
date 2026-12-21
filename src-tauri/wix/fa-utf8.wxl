@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization Culture="en-US" Codepage="65001" xmlns="http://schemas.microsoft.com/wix/2006/localization">
+  <String Id="TauriLanguage">1033</String>
+  <String Id="TauriCodepage">1256</String>
+  <String Id="LaunchApp">اجرای یادنامه</String>
+  <String Id="DowngradeErrorMessage">نسخه جدیدتری از یادنامه از قبل نصب شده است.</String>
+  <String Id="PathEnvVarFeature">افزودن مسیر یادنامه به متغیر محیطی PATH سیستم.</String>
+  <String Id="InstallAppFeature">نصب نرم‌افزار یادنامه.</String>
+</WixLocalization>
