@@ -9,6 +9,15 @@ import {
 } from '@core/export/exportImport';
 import { importOneNoteFile } from '@core/export/oneNoteImport';
 import { formatLocalYmd } from '@core/jalali/jalali';
+import {
+  checkForAppUpdate,
+  getAutoCheckUpdates,
+  getSavedGithubRepo,
+  isAndroidClient,
+  setAutoCheckUpdates,
+  setSavedGithubRepo,
+  type UpdateCheckResult,
+} from '@core/update/autoUpdater';
 import { getPlatform, isTauriRuntime } from '@platform/index';
 import { useCalendarStore } from '@store/useCalendarStore';
 import { useNotebookStore } from '@store/useNotebookStore';
@@ -72,70 +81,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onTestNotification
     importLocalEntities,
   } = useNotebookStore();
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  const [githubRepo, setGithubRepo] = useState<string>(() => {
-    try {
-      return localStorage.getItem('nota_github_repo') || 'AbbasZandi/nota-notes';
-    } catch {
-      return 'AbbasZandi/nota-notes';
-    }
-  });
+  const [githubRepo, setGithubRepo] = useState<string>(() => getSavedGithubRepo());
+  const [autoCheck, setAutoCheck] = useState<boolean>(() => getAutoCheckUpdates());
   const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState<{
-    status: 'latest' | 'available' | 'error';
-    version?: string;
-    url?: string;
-    message: string;
-  } | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const isDesktop = isTauriRuntime();
 
   const handleCheckUpdates = async () => {
-    const repo = githubRepo.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\/+$/, '');
-    if (!repo || !repo.includes('/')) {
-      setUpdateInfo({
-        status: 'error',
-        message: 'لطفاً آدرس مخزن گیت‌هاب را به شکل username/repo وارد کنید.',
-      });
-      return;
-    }
-    try {
-      localStorage.setItem('nota_github_repo', repo);
-    } catch {
-      // ignore storage errors
-    }
+    setSavedGithubRepo(githubRepo);
     setCheckingUpdate(true);
     setUpdateInfo(null);
-    try {
-      const currentVersion = (await getPlatform().windowControls.getVersion().catch(() => '0.1.0')).replace(/^v/, '');
-      const res = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
-        headers: { Accept: 'application/vnd.github+json' },
-      });
-      if (!res.ok) {
-        throw new Error(`پاسخ نامعتبر از GitHub (${res.status})`);
-      }
-      const data = (await res.json()) as { tag_name?: string; html_url?: string };
-      const latestTag = (data.tag_name ?? '').replace(/^v/, '');
-      if (latestTag && latestTag !== currentVersion) {
-        setUpdateInfo({
-          status: 'available',
-          version: latestTag,
-          url: data.html_url ?? `https://github.com/${repo}/releases/latest`,
-          message: `نسخه جدید ${latestTag} آماده دانلود است (نسخه فعلی: ${currentVersion}).`,
-        });
-      } else {
-        setUpdateInfo({
-          status: 'latest',
-          version: currentVersion,
-          message: `برنامه به‌روز است (نسخه ${currentVersion}).`,
-        });
-      }
-    } catch (err) {
-      setUpdateInfo({
-        status: 'error',
-        message: err instanceof Error ? err.message : 'خطا در بررسی به‌روزرسانی.',
-      });
-    } finally {
-      setCheckingUpdate(false);
-    }
+    const res = await checkForAppUpdate(githubRepo);
+    setUpdateInfo(res);
+    setCheckingUpdate(false);
   };
 
   useEffect(() => {
@@ -513,9 +471,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onTestNotification
             </div>
           </div>
 
-          {/* GitHub Update Checker */}
-          <div className="space-y-2 rounded-xl border border-border bg-surface p-3">
-            <div className="font-semibold text-ink">به‌روزرسانی برنامه (GitHub)</div>
+          {/* GitHub Auto-Update Checker (Windows & Android) */}
+          <div className="space-y-2.5 rounded-xl border border-border bg-surface p-3">
+            <div className="font-semibold text-ink">به‌روزرسانی خودکار برنامه (GitHub)</div>
+            <label className="flex cursor-pointer items-center justify-between text-[11px]">
+              <span className="text-ink">بررسی خودکار نسخه جدید هنگام بازکردن برنامه</span>
+              <input
+                type="checkbox"
+                checked={autoCheck}
+                onChange={(e) => {
+                  setAutoCheck(e.target.checked);
+                  setAutoCheckUpdates(e.target.checked);
+                }}
+                className="h-4 w-4 accent-accent"
+              />
+            </label>
             <div className="flex gap-1.5">
               <input
                 dir="ltr"
@@ -545,14 +515,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onTestNotification
                 }`}
               >
                 <span>{updateInfo.message}</span>
-                {updateInfo.status === 'available' && updateInfo.url && (
+                {updateInfo.status === 'available' && (updateInfo.assetUrl || updateInfo.releaseUrl) && (
                   <button
                     type="button"
-                    onClick={() => void getPlatform().openExternalUrl(updateInfo.url!)}
-                    className="flex items-center gap-1 rounded-md bg-emerald-600 px-2 py-1 font-medium text-white hover:bg-emerald-700"
+                    onClick={() =>
+                      void getPlatform().openExternalUrl(
+                        (updateInfo.assetUrl ?? updateInfo.releaseUrl)!,
+                      )
+                    }
+                    className="flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 font-medium text-white hover:bg-emerald-700"
                   >
                     <ExternalLink className="h-3 w-3" />
-                    <span>دانلود نسخه جدید</span>
+                    <span>
+                      {isAndroidClient()
+                        ? 'دانلود نسخه اندروید (.apk)'
+                        : 'دانلود نصاب ویندوز (.exe)'}
+                    </span>
                   </button>
                 )}
               </div>

@@ -721,7 +721,8 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
     const retained = curPage.containers.filter((c) => !isContainerDocEmpty(c.content));
     const maxZ = retained.reduce((m, c) => Math.max(m, c.zIndex), 0);
     const id = createId();
-    const blockW = initialContent ? 400 : 360;
+    const isDesktopStage = (stageRef.current?.clientWidth ?? 0) >= 640;
+    const blockW = initialContent ? 440 : isDesktopStage ? 480 : 340;
     const stageWidth = stageRef.current?.clientWidth ?? 0;
     const clampedX =
       stageWidth > blockW + 24
@@ -1046,6 +1047,24 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
           value={page.title}
           readOnly={readOnly}
           onChange={(e) => !readOnly && updatePage(page.id, { title: e.target.value })}
+          onKeyDown={(e) => {
+            if (readOnly) return;
+            if (e.key === 'Enter' || e.key === 'ArrowDown') {
+              e.preventDefault();
+              const first = page.containers[0];
+              if (first) {
+                const ed = editorsMapRef.current.get(first.id);
+                if (ed) {
+                  activeContainerIdLocalRef.current = first.id;
+                  onActiveEditorChange(ed);
+                  onActiveContainerChange?.(first.id);
+                  ed.commands.focus('end');
+                  return;
+                }
+              }
+              addContainerAt(24, 20);
+            }
+          }}
           placeholder="عنوان صفحه..."
           dir="auto"
           className="w-full max-w-3xl bg-transparent text-2xl font-semibold tracking-tight text-ink outline-none placeholder:text-ink-muted/45"

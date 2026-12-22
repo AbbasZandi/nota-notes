@@ -47,19 +47,36 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - uses: android-actions/setup-android@v3
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-      - run: sdkmanager "ndk;28.0.13004108"
-      - run: echo "NDK_HOME=$ANDROID_HOME/ndk/28.0.13004108" >> $GITHUB_ENV
+      - name: Configure Android SDK & NDK
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;28.0.13004108"
+          echo "NDK_HOME=$SDK_DIR/ndk/28.0.13004108" >> "$GITHUB_ENV"
       - run: npm ci
       - run: npx tauri android build --apk --target aarch64
+      - name: Sign Android APK
+        run: |
+          SDK_DIR="$ANDROID_HOME"
+          APKSIGNER="$SDK_DIR/build-tools/36.0.0/apksigner"
+          OUT_DIR="src-tauri/gen/android/app/build/outputs/apk/universal/release"
+          UNSIGNED="$OUT_DIR/app-universal-release-unsigned.apk"
+          SIGNED="$OUT_DIR/nota-${GITHUB_REF_NAME#v}-android-signed.apk"
+          KEYSTORE="/tmp/nota-release.keystore"
+          keytool -genkeypair -v -keystore "$KEYSTORE" -storepass android -keypass android -alias nota -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Nota, OU=Mobile, O=Nota, L=Tehran, S=Tehran, C=IR"
+          "$APKSIGNER" sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android --out "$SIGNED" "$UNSIGNED"
+          rm -f "$KEYSTORE"
+          ls -lh "$SIGNED"
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/v')
         with:
           files: |
-            src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk
+            src-tauri/gen/android/app/build/outputs/apk/universal/release/*-android-signed.apk

@@ -7,6 +7,12 @@ import { formatJalaliDate, formatLocalYmd } from '@core/jalali/jalali';
 import { createId, type AttachmentRef, type CanvasImage } from '@core/models/types';
 import { playNotificationChime } from '@core/notifications/notificationSound';
 import {
+  checkForAppUpdate,
+  getAutoCheckUpdates,
+  isAndroidClient,
+  type UpdateCheckResult,
+} from '@core/update/autoUpdater';
+import {
   exportBackupJson,
   exportPageToMarkdown,
   parseBackupJson,
@@ -131,7 +137,22 @@ export const App: React.FC = () => {
     body: string;
     pageId?: string;
   } | null>(null);
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Silent automatic update check once per session (Windows & Android)
+  useEffect(() => {
+    if (!getAutoCheckUpdates()) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    const t = setTimeout(() => {
+      void checkForAppUpdate().then((res) => {
+        if (res.status === 'available') {
+          setAvailableUpdate(res);
+        }
+      });
+    }, 4500);
+    return () => clearTimeout(t);
+  }, []);
 
   const showAppNotification = (opts: {
     title: string;
@@ -1089,6 +1110,39 @@ export const App: React.FC = () => {
             onClose={() => setShowSyncModal(false)}
           />
         )}
+        {availableUpdate && availableUpdate.status === 'available' && (
+          <div className="no-print animate-modal-pop fixed bottom-16 start-1/2 z-[150] flex w-[min(94vw,420px)] -translate-x-1/2 items-center justify-between gap-2 rounded-2xl border border-emerald-500/40 bg-elevated/95 px-3.5 py-2.5 text-xs shadow-2xl backdrop-blur-md md:bottom-5">
+            <div className="min-w-0 flex-1">
+              <div className="font-bold text-emerald-700 dark:text-emerald-400">
+                نسخه جدید نوتا ({availableUpdate.latestVersion}) آماده است
+              </div>
+              <div className="truncate text-[11px] text-ink-muted">
+                نسخه فعلی: {availableUpdate.currentVersion}
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const targetUrl = availableUpdate.assetUrl ?? availableUpdate.releaseUrl;
+                  if (targetUrl) void getPlatform().openExternalUrl(targetUrl);
+                  setAvailableUpdate(null);
+                }}
+                className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700"
+              >
+                {isAndroidClient() ? 'دانلود APK' : 'دانلود و نصب'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setAvailableUpdate(null)}
+                className="rounded-lg border border-border px-2 py-1.5 text-[11px] text-ink-muted hover:bg-muted"
+              >
+                بعداً
+              </button>
+            </div>
+          </div>
+        )}
+
         {showSettingsModal && (
           <SettingsModal
             onTestNotification={() =>
