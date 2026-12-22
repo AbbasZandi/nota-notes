@@ -1,7 +1,7 @@
 {
   "name": "yadnameh-onenote-fa",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "اپلیکیشن یادداشت‌برداری فارسی، راست‌به‌چپ و شمسی شبیه OneNote",
   "type": "module",
   "scripts": {

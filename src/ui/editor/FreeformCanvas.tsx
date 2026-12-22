@@ -7,11 +7,14 @@ import {
   Copy,
   Download,
   GripHorizontal,
+  GripVertical,
   Maximize2,
   Paperclip,
   PlusSquare,
   Redo2,
   RemoveFormatting,
+  RotateCcw,
+  RotateCw,
   Scissors,
   Table as TableIcon,
   Trash2,
@@ -303,7 +306,29 @@ const DraggableCanvasAttachment = React.memo<{
           )
         ) : isAudio ? (
           src ? (
-            <audio src={src} controls className="w-full" />
+            <div className="flex items-center gap-1 rounded-xl border border-border/60 bg-surface/85 px-1 py-0.5 shadow-2xs">
+              {!readOnly && (
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    setPinned(true);
+                    try {
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                    } catch {
+                      // ignore
+                    }
+                    onStartDrag(e, baseRect);
+                  }}
+                  className="no-print flex h-10 w-7 shrink-0 touch-none cursor-grab items-center justify-center rounded-lg text-ink-muted hover:bg-muted hover:text-ink active:cursor-grabbing"
+                  title="نگه دارید و برای جابه‌جایی بکشید"
+                  aria-label="جابه‌جایی فایل صوتی"
+                >
+                  <GripVertical className="h-4 w-4" />
+                </button>
+              )}
+              <audio src={src} controls className="min-w-0 flex-1" />
+            </div>
           ) : (
             <div className="py-2 text-center text-[11px] text-ink-muted">در حال بارگذاری صدا...</div>
           )
@@ -352,12 +377,18 @@ const DraggableCanvasImage = React.memo<{
   readOnly?: boolean;
   onStartDrag: (e: React.PointerEvent) => void;
   onStartResize: (e: React.PointerEvent) => void;
+  onTransformChange: (patch: { width?: number; height?: number; rotation?: number }) => void;
   onRemove: () => void;
-}>(({ img, liveRect, readOnly = false, onStartDrag, onStartResize, onRemove }) => {
+}>(({ img, liveRect, readOnly = false, onStartDrag, onStartResize, onTransformChange, onRemove }) => {
   const [src, setSrc] = useState<string | null>(null);
   const [hovered, setHovered] = useState(false);
   const [pinned, setPinned] = useState(false);
+  const [gestureRotation, setGestureRotation] = useState<number | null>(null);
+  const [gestureScale, setGestureScale] = useState<number>(1);
   const imgRef = useRef<HTMLDivElement | null>(null);
+  const touchPts = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchStart = useRef<{ dist: number; angle: number; origW: number; origH: number; origRot: number } | null>(null);
+  const liveGestureRef = useRef<{ width: number; height: number; rotation: number } | null>(null);
 
   useEffect(() => {
     if (!pinned) return;
@@ -384,7 +415,22 @@ const DraggableCanvasImage = React.memo<{
 
   const rect =
     liveRect && liveRect.target === 'image' && liveRect.itemId === img.id ? liveRect : img;
+  const rotation = gestureRotation ?? img.rotation ?? 0;
   const showChrome = !readOnly && (hovered || pinned || Boolean(liveRect && liveRect.target === 'image' && liveRect.itemId === img.id));
+
+  const finishPinch = (e: React.PointerEvent) => {
+    touchPts.current.delete(e.pointerId);
+    if (pinchStart.current && touchPts.current.size < 2) {
+      const finalG = liveGestureRef.current;
+      pinchStart.current = null;
+      liveGestureRef.current = null;
+      setGestureRotation(null);
+      setGestureScale(1);
+      if (finalG) {
+        onTransformChange(finalG);
+      }
+    }
+  };
 
   return (
     <div
@@ -398,6 +444,23 @@ const DraggableCanvasImage = React.memo<{
       onPointerDown={(e) => {
         if (readOnly) return;
         setPinned(true);
+        if (e.pointerType === 'touch') {
+          touchPts.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (touchPts.current.size === 2) {
+            e.stopPropagation();
+            const pts = Array.from(touchPts.current.values());
+            const p1 = pts[0]!;
+            const p2 = pts[1]!;
+            pinchStart.current = {
+              dist: Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y)),
+              angle: (Math.atan2(p2.y - p1.y, p2.x - p1.x) * 180) / Math.PI,
+              origW: img.width,
+              origH: img.height,
+              origRot: img.rotation ?? 0,
+            };
+            return;
+          }
+        }
         try {
           e.currentTarget.setPointerCapture(e.pointerId);
         } catch {
@@ -405,6 +468,27 @@ const DraggableCanvasImage = React.memo<{
         }
         onStartDrag(e);
       }}
+      onPointerMove={(e) => {
+        if (!pinchStart.current || !touchPts.current.has(e.pointerId)) return;
+        e.stopPropagation();
+        touchPts.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (touchPts.current.size === 2) {
+          const pts = Array.from(touchPts.current.values());
+          const p1 = pts[0]!;
+          const p2 = pts[1]!;
+          const dist = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+          const angle = (Math.atan2(p2.y - p1.y, p2.x - p1.x) * 180) / Math.PI;
+          const ratio = dist / pinchStart.current.dist;
+          const nextW = Math.round(Math.max(100, Math.min(900, pinchStart.current.origW * ratio)));
+          const nextH = Math.round(Math.max(90, Math.min(900, pinchStart.current.origH * ratio)));
+          const nextRot = Math.round((pinchStart.current.origRot + (angle - pinchStart.current.angle)) % 360);
+          liveGestureRef.current = { width: nextW, height: nextH, rotation: nextRot };
+          setGestureScale(nextW / Math.max(1, img.width));
+          setGestureRotation(nextRot);
+        }
+      }}
+      onPointerUp={finishPinch}
+      onPointerCancel={finishPinch}
       style={{
         position: 'absolute',
         insetInlineStart: rect.x,
@@ -412,6 +496,11 @@ const DraggableCanvasImage = React.memo<{
         width: rect.width,
         height: rect.height,
         maxWidth: 'calc(100% - 24px)',
+        transform:
+          rotation !== 0 || gestureScale !== 1
+            ? `rotate(${rotation}deg) scale(${gestureScale})`
+            : undefined,
+        transformOrigin: 'center center',
         zIndex: showChrome ? Math.max(img.zIndex, 18) : img.zIndex,
       }}
       className={`flex touch-none flex-col overflow-hidden rounded-xl border transition-shadow duration-150 ${
@@ -424,22 +513,48 @@ const DraggableCanvasImage = React.memo<{
             showChrome ? 'opacity-100' : 'opacity-0'
           }`}
         >
-          <div className="flex items-center gap-1 text-[10px]">
-            <GripHorizontal className="h-3.5 w-3.5" />
-            <span className="max-w-[140px] truncate">{img.name}</span>
+          <div className="flex min-w-0 items-center gap-1 text-[10px]">
+            <GripHorizontal className="h-3.5 w-3.5 shrink-0" />
+            <span className="max-w-[100px] truncate">{img.name}</span>
           </div>
-          <button
-            type="button"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              onRemove();
-            }}
-            className="flex h-5 w-5 items-center justify-center rounded text-rose-300 hover:bg-black/40 hover:text-rose-200"
-            title="حذف تصویر"
-          >
-            <Trash2 className="h-3 w-3" />
-          </button>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onTransformChange({ rotation: ((img.rotation ?? 0) - 15 + 360) % 360 });
+              }}
+              className="flex h-5 w-5 items-center justify-center rounded hover:bg-black/40"
+              title="چرخش ۱۵- درجه"
+            >
+              <RotateCcw className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onTransformChange({ rotation: ((img.rotation ?? 0) + 15) % 360 });
+              }}
+              className="flex h-5 w-5 items-center justify-center rounded hover:bg-black/40"
+              title="چرخش ۱۵+ درجه"
+            >
+              <RotateCw className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRemove();
+              }}
+              className="flex h-5 w-5 items-center justify-center rounded text-rose-300 hover:bg-black/40 hover:text-rose-200"
+              title="حذف تصویر"
+            >
+              <Trash2 className="h-3 w-3" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -470,8 +585,8 @@ const DraggableCanvasImage = React.memo<{
             }
             onStartResize(e);
           }}
-          className={`no-print absolute bottom-0 end-0 z-10 flex h-7 w-7 touch-none cursor-nesw-resize items-center justify-center rounded-se-lg bg-accent text-white shadow transition-opacity duration-150 ${
-            hovered ? 'opacity-100' : 'opacity-0'
+          className={`no-print absolute bottom-0 end-0 z-10 flex h-8 w-8 touch-none cursor-nesw-resize items-center justify-center rounded-se-lg bg-accent text-white shadow transition-opacity duration-150 sm:h-7 sm:w-7 ${
+            showChrome ? 'opacity-100' : 'opacity-0'
           }`}
           title="تغییر اندازه"
           aria-label="تغییر اندازه"
@@ -509,6 +624,12 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
     lineHeight,
   } = useSettingsStore();
   const canvasRef = useRef<HTMLDivElement | null>(null);
+  const canvasPinchRef = useRef<{
+    startDist: number;
+    startZoom: number;
+    lastMidX: number;
+    lastMidY: number;
+  } | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const editorsMapRef = useRef<Map<string, Editor>>(new Map());
   const containerElsMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -1099,8 +1220,50 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
         onWheel={(e) => {
           if (e.ctrlKey && onChangeZoom) {
             e.preventDefault();
-            onChangeZoom(Math.max(50, Math.min(200, zoom + (e.deltaY < 0 ? 10 : -10))));
+            onChangeZoom(Math.max(50, Math.min(250, zoom + (e.deltaY < 0 ? 10 : -10))));
           }
+        }}
+        onTouchStart={(e) => {
+          if (e.touches.length !== 2 || !onChangeZoom) return;
+          const target = e.target as HTMLElement | null;
+          // Let image/ruler handle their own independent 2-finger gestures
+          if (target?.closest('[data-canvas-image="true"]') || target?.closest('[data-ruler="true"]')) {
+            return;
+          }
+          const t1 = e.touches[0]!;
+          const t2 = e.touches[1]!;
+          canvasPinchRef.current = {
+            startDist: Math.max(12, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY)),
+            startZoom: zoom,
+            lastMidX: (t1.clientX + t2.clientX) / 2,
+            lastMidY: (t1.clientY + t2.clientY) / 2,
+          };
+        }}
+        onTouchMove={(e) => {
+          const st = canvasPinchRef.current;
+          if (!st || e.touches.length !== 2 || !onChangeZoom) return;
+          const t1 = e.touches[0]!;
+          const t2 = e.touches[1]!;
+          const dist = Math.max(12, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY));
+          const midX = (t1.clientX + t2.clientX) / 2;
+          const midY = (t1.clientY + t2.clientY) / 2;
+          const ratio = dist / st.startDist;
+          const nextZoom = Math.round(Math.max(50, Math.min(250, st.startZoom * ratio)));
+          if (Math.abs(nextZoom - zoom) >= 2) {
+            onChangeZoom(nextZoom);
+          }
+          const scroller = canvasRef.current;
+          if (scroller) {
+            scroller.scrollBy(st.lastMidX - midX, st.lastMidY - midY);
+          }
+          st.lastMidX = midX;
+          st.lastMidY = midY;
+        }}
+        onTouchEnd={() => {
+          canvasPinchRef.current = null;
+        }}
+        onTouchCancel={() => {
+          canvasPinchRef.current = null;
         }}
         onContextMenu={(e) => {
           if (inkMode || readOnly || isCoarsePointer) return;
@@ -1174,7 +1337,7 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
               minHeight: dynamicCanvasMinHeight,
               minWidth: dynamicCanvasMinWidth,
             }}
-            className="relative w-full transition-transform duration-150"
+            className="relative w-full"
           >
             {isRuled && (
               <div
@@ -1436,6 +1599,17 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
                     origW: img.width,
                     origH: img.height,
                   };
+                }}
+                onTransformChange={(patch) => {
+                  updatePage(
+                    page.id,
+                    {
+                      canvasImages: canvasImages.map((im) =>
+                        im.id === img.id ? { ...im, ...patch } : im,
+                      ),
+                    },
+                    true,
+                  );
                 }}
                 onRemove={() => removeCanvasImage(img.id)}
               />

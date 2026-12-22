@@ -2,9 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bell,
   Calendar,
+  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Circle,
   Clock,
   FilePlus,
   MapPin,
@@ -29,6 +31,7 @@ import { formatDigits } from '@core/i18n';
 import { useCalendarStore } from '@store/useCalendarStore';
 import { useNotebookStore } from '@store/useNotebookStore';
 import { useSettingsStore } from '@store/useSettingsStore';
+import { useTaskStore } from '@store/useTaskStore';
 
 interface CalendarOverviewModalProps {
   onClose: () => void;
@@ -39,6 +42,7 @@ export const CalendarOverviewModal: React.FC<CalendarOverviewModalProps> = ({ on
     useNotebookStore();
   const { meetings, loadMeetings, createMeeting, updateMeeting, deleteMeeting } =
     useCalendarStore();
+  const { tasks, toggleTaskComplete } = useTaskStore();
   const { digitMode } = useSettingsStore();
 
   const todayJ = dateToJalali(new Date());
@@ -128,6 +132,22 @@ export const CalendarOverviewModal: React.FC<CalendarOverviewModalProps> = ({ on
     }
     return set;
   }, [meetings]);
+
+  const taskEventDays = useMemo(() => {
+    const set = new Set<string>();
+    for (const t of tasks) {
+      if (t.dueDate && !t.completed) {
+        const j = dateToJalali(parseIsoLocal(t.dueDate));
+        set.add(`${j.jy}-${j.jm}-${j.jd}`);
+      }
+    }
+    return set;
+  }, [tasks]);
+
+  const filteredTasks =
+    showAllDays || !selectedDay
+      ? tasks.filter((t) => Boolean(t.dueDate))
+      : tasks.filter((t) => sameJalaliDay(t.dueDate, selectedDay));
 
   const filteredPages =
     showAllDays || !selectedDay
@@ -413,6 +433,7 @@ export const CalendarOverviewModal: React.FC<CalendarOverviewModalProps> = ({ on
                     const dayKey = `${jy}-${jm}-${day}`;
                     const hasPageEvent = pageEventDays.has(dayKey);
                     const hasMeeting = meetingEventDays.has(dayKey);
+                    const hasTask = taskEventDays.has(dayKey);
 
                     return (
                       <button
@@ -431,7 +452,7 @@ export const CalendarOverviewModal: React.FC<CalendarOverviewModalProps> = ({ on
                         }`}
                       >
                         <span>{formatDigits(day, digitMode)}</span>
-                        {(hasPageEvent || hasMeeting) && (
+                        {(hasPageEvent || hasMeeting || hasTask) && (
                           <span className="absolute bottom-1 flex gap-0.5">
                             {hasMeeting && (
                               <span
@@ -441,6 +462,11 @@ export const CalendarOverviewModal: React.FC<CalendarOverviewModalProps> = ({ on
                             {hasPageEvent && (
                               <span
                                 className={`h-1 w-1 rounded-full ${isSelected ? 'bg-white' : 'bg-indigo-500'}`}
+                              />
+                            )}
+                            {hasTask && (
+                              <span
+                                className={`h-1 w-1 rounded-full ${isSelected ? 'bg-white' : 'bg-amber-500'}`}
                               />
                             )}
                           </span>
@@ -583,12 +609,37 @@ export const CalendarOverviewModal: React.FC<CalendarOverviewModalProps> = ({ on
             )}
 
             <div className="min-h-0 flex-1 space-y-2 overflow-y-auto">
-              {filteredMeetings.length === 0 && filteredPages.length === 0 ? (
+              {filteredMeetings.length === 0 && filteredPages.length === 0 && filteredTasks.length === 0 ? (
                 <div className="flex h-36 items-center justify-center text-center text-xs text-ink-muted">
-                  برای این بازه جلسه یا یادآوری ثبت نشده است.
+                  برای این بازه جلسه، تسک یا یادآوری ثبت نشده است.
                 </div>
               ) : (
                 <>
+                  {filteredTasks.map((t) => (
+                    <div
+                      key={t.id}
+                      className="animate-list-enter flex items-center gap-2 rounded-xl border border-amber-500/30 bg-elevated p-2.5 text-xs"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleTaskComplete(t.id)}
+                        className="shrink-0 text-amber-600 hover:opacity-80"
+                        aria-label="تغییر وضعیت تسک"
+                      >
+                        {t.completed ? (
+                          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                        ) : (
+                          <Circle className="h-4 w-4" />
+                        )}
+                      </button>
+                      <div className="min-w-0 flex-1">
+                        <div className={`truncate font-semibold ${t.completed ? 'text-ink-muted line-through' : 'text-ink'}`}>
+                          {t.title}
+                        </div>
+                        <div className="text-[10px] text-amber-600">تسک</div>
+                      </div>
+                    </div>
+                  ))}
                   {filteredMeetings.map((m) => (
                     <div
                       key={m.id}

@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Cloud,
   Eye,
+  ListTodo,
   Maximize2,
   Menu,
   Minimize2,
@@ -49,6 +50,7 @@ interface OneNoteShellProps {
   editorPane: React.ReactNode;
   onOpenSearch: () => void;
   onOpenCalendar: () => void;
+  onOpenTasks: () => void;
   onOpenCalculator: () => void;
   onOpenSettings: () => void;
   onOpenSync: () => void;
@@ -76,6 +78,7 @@ export const OneNoteShell: React.FC<OneNoteShellProps> = ({
   editorPane,
   onOpenSearch,
   onOpenCalendar,
+  onOpenTasks,
   onOpenCalculator,
   onOpenSettings,
   onOpenSync,
@@ -650,6 +653,16 @@ export const OneNoteShell: React.FC<OneNoteShellProps> = ({
 
               <button
                 type="button"
+                onClick={onOpenTasks}
+                className="flex h-10 w-10 items-center justify-center rounded-lg text-ink-muted transition-all duration-150 hover:bg-muted active:scale-95"
+                title="تسک‌ها و تاریخچه"
+                aria-label="تسک‌ها"
+              >
+                <ListTodo className="h-5 w-5 text-indigo-600" />
+              </button>
+
+              <button
+                type="button"
                 onClick={onOpenCalculator}
                 className="flex h-10 w-10 items-center justify-center rounded-lg text-ink-muted transition-all duration-150 hover:bg-muted active:scale-95"
                 title="ماشین‌حساب شناور"
@@ -864,10 +877,18 @@ export const OneNoteShell: React.FC<OneNoteShellProps> = ({
           <button
             type="button"
             onClick={onOpenCalendar}
-            className="flex flex-col items-center justify-center gap-0.5 rounded-xl px-3 py-1 text-[10px] font-medium text-ink-muted hover:text-ink"
+            className="flex flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[10px] font-medium text-ink-muted hover:text-ink"
           >
             <Calendar className="h-5 w-5 text-amber-600" />
             <span>تقویم</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenTasks}
+            className="flex flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[10px] font-medium text-ink-muted hover:text-ink"
+          >
+            <ListTodo className="h-5 w-5 text-indigo-600" />
+            <span>تسک‌ها</span>
           </button>
           <button
             type="button"

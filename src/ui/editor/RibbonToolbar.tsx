@@ -59,6 +59,7 @@ import type { Page } from '@core/models/types';
 import { useSettingsStore } from '@store/useSettingsStore';
 import { breakHistoryCoalesce, useNotebookStore } from '@store/useNotebookStore';
 import { INK_COLORS, INK_SIZES, type InkTool } from './inkTypes';
+import { triggerAppPrint } from '@core/print/printPage';
 
 interface RibbonToolbarProps {
   activeTab: RibbonTab;
@@ -459,7 +460,7 @@ export const RibbonToolbar: React.FC<RibbonToolbarProps> = ({
         {actionPill(onImportJson, 'بازیابی JSON', <Upload className="h-3.5 w-3.5 text-sky-600" />)}
         {actionPill(onImportOneNote, 'وارد کردن از OneNote', <Upload className="h-3.5 w-3.5 text-indigo-600" />)}
         {actionPill(onExportMarkdown, 'خروجی Markdown', <FileText className="h-3.5 w-3.5 text-violet-600" />)}
-        {actionPill(() => window.print(), 'چاپ / PDF', <Printer className="h-3.5 w-3.5 text-amber-600" />)}
+        {actionPill(() => triggerAppPrint('Nota-Document'), 'چاپ / PDF', <Printer className="h-3.5 w-3.5 text-amber-600" />)}
         <div className="mx-1 h-5 w-px shrink-0 bg-border" />
         {actionPill(onOpenSync, 'همگام‌سازی ابری', <Cloud className="h-3.5 w-3.5 text-blue-600" />)}
         {actionPill(

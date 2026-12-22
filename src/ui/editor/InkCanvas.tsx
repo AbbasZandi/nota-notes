@@ -83,6 +83,7 @@ interface InkCanvasProps {
   showRuler: boolean;
   inkToShape?: boolean;
   isDark?: boolean;
+  zoom?: number;
   onChange: (strokes: InkStroke[], immediate?: boolean) => void;
   onAutoExpand?: (x: number, y: number) => void;
 }
@@ -103,6 +104,7 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
       showRuler,
       inkToShape = false,
       isDark = false,
+      zoom = 100,
       onChange,
       onAutoExpand,
     },
@@ -134,6 +136,8 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
 
     const svgRef = useRef<SVGSVGElement | null>(null);
     const activePenPointerId = useRef<number | null>(null);
+    const lastPenActivityAtRef = useRef<number>(0);
+    const barrelErasingRef = useRef<boolean>(false);
     const movingSelectionStart = useRef<[number, number] | null>(null);
     const gestureStartStrokes = useRef<InkStroke[] | null>(null);
     const liveStrokesRef = useRef<InkStroke[]>(strokes);
@@ -341,13 +345,18 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
     };
 
     const getSvgScale = (): { scaleX: number; scaleY: number } => {
-      const svgEl = svgRef.current;
-      if (!svgEl) return { scaleX: 1, scaleY: 1 };
-      const rect = svgEl.getBoundingClientRect();
-      return {
-        scaleX: svgEl.clientWidth > 0 ? rect.width / svgEl.clientWidth : 1,
-        scaleY: svgEl.clientHeight > 0 ? rect.height / svgEl.clientHeight : 1,
-      };
+      const z = Math.max(0.25, zoom / 100);
+      return { scaleX: z, scaleY: z };
+    };
+
+    const isPenBarrelEraser = (e: React.PointerEvent): boolean => {
+      if (e.pointerType !== 'pen') return false;
+      return (
+        (e.buttons & 32) !== 0 ||
+        (e.buttons & 2) !== 0 ||
+        e.button === 5 ||
+        e.button === 2
+      );
     };
 
     const localPoint = (e: React.PointerEvent, isStart = false): [number, number, number] => {
@@ -406,14 +415,19 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
     }, []);
 
     const shouldRejectPalm = (e: React.PointerEvent): boolean => {
-      if (!palmRejection) return false;
       if (e.pointerType === 'pen') {
         activePenPointerId.current = e.pointerId;
+        lastPenActivityAtRef.current = Date.now();
         return false;
       }
+      if (!palmRejection) return false;
       if (e.pointerType === 'touch') {
+        // Strict stylus-active protection: when user is writing with a pen,
+        // prevent fingers/palm from accidentally drawing for 4 seconds after pen contact.
         if (activePenPointerId.current !== null) return true;
-        // Android thumbs/fingers often report 35-52px width in WebView; only reject actual palms (>58px).
+        if (lastPenActivityAtRef.current > 0 && Date.now() - lastPenActivityAtRef.current < 4000) {
+          return true;
+        }
         if (e.width > 58 || e.height > 58) return true;
       }
       return false;
@@ -462,6 +476,18 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
       }
       const pt = localPoint(e, true);
       onAutoExpand?.(pt[0], pt[1]);
+
+      if (isPenBarrelEraser(e)) {
+        e.preventDefault();
+        barrelErasingRef.current = true;
+        gestureStartStrokes.current = strokes;
+        liveStrokesRef.current = strokes;
+        lastErasePtRef.current = [pt[0], pt[1]];
+        gestureDirty.current = false;
+        setEraserCursor([pt[0], pt[1]]);
+        eraseAt(pt[0], pt[1], 'eraser-stroke');
+        return;
+      }
 
       if (tool === 'eraser-stroke' || tool === 'eraser-point') {
         gestureStartStrokes.current = strokes;
@@ -519,6 +545,13 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
       }
       if (shouldRejectPalm(e)) return;
       const pt = localPoint(e, false);
+      if (barrelErasingRef.current || isPenBarrelEraser(e)) {
+        setEraserCursor([pt[0], pt[1]]);
+        if (barrelErasingRef.current || e.buttons > 0 || e.pressure > 0) {
+          eraseAt(pt[0], pt[1], 'eraser-stroke');
+        }
+        return;
+      }
       if (tool === 'eraser-stroke' || tool === 'eraser-point') {
         setEraserCursor([pt[0], pt[1]]);
         if (e.buttons > 0 || (e.pointerType !== 'mouse' && e.pressure > 0)) {
@@ -576,6 +609,7 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
       gestureStartStrokes.current = null;
       lastErasePtRef.current = null;
       gestureDirty.current = false;
+      barrelErasingRef.current = false;
       movingSelectionStart.current = null;
       lassoDeltaRef.current = null;
       lassoPolyRef.current = null;
@@ -590,7 +624,8 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
       resetPointerTracking(e);
       if (!isDrawingToolActive) return;
 
-      if (tool === 'eraser-stroke' || tool === 'eraser-point') {
+      if (barrelErasingRef.current || tool === 'eraser-stroke' || tool === 'eraser-point') {
+        barrelErasingRef.current = false;
         if (gestureStartStrokes.current && gestureDirty.current) {
           onChange(liveStrokesRef.current, true);
         }
@@ -720,6 +755,10 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerCancel}
           onPointerLeave={() => setEraserCursor(null)}
+          onContextMenu={(e) => {
+            if (isDrawingToolActive) e.preventDefault();
+          }}
+          style={{ overflow: 'visible' }}
           className={`absolute inset-0 h-full w-full ${
             isDrawingToolActive ? 'z-40 cursor-crosshair touch-none' : 'pointer-events-none z-10'
           }`}
@@ -756,7 +795,7 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
             />
           )}
           {isDrawingToolActive &&
-            (tool === 'eraser-point' || tool === 'eraser-stroke') &&
+            (barrelErasingRef.current || tool === 'eraser-point' || tool === 'eraser-stroke') &&
             eraserCursor && (
               <circle
                 cx={eraserCursor[0]}
@@ -778,6 +817,7 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
         {/* Interactive Translucent OneNote Straightedge Ruler (two-finger rotate/move, scroll wheel, +/-15°) */}
         {showRuler && (
           <div
+            data-ruler="true"
             onWheel={(e) => {
               e.preventDefault();
               const step = e.deltaY > 0 ? 5 : -5;

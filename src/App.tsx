@@ -49,6 +49,9 @@ const SettingsModal = React.lazy(() =>
 const CalendarOverviewModal = React.lazy(() =>
   import('@ui/modals/CalendarOverviewModal').then((m) => ({ default: m.CalendarOverviewModal })),
 );
+const TasksModal = React.lazy(() =>
+  import('@ui/modals/TasksModal').then((m) => ({ default: m.TasksModal })),
+);
 const FloatingCalculator = React.lazy(() =>
   import('@ui/modals/FloatingCalculator').then((m) => ({ default: m.FloatingCalculator })),
 );
@@ -124,6 +127,7 @@ export const App: React.FC = () => {
   const [showTemplatePicker, setShowTemplatePicker] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [showCalendarModal, setShowCalendarModal] = useState(false);
+  const [showTasksModal, setShowTasksModal] = useState(false);
   const [showCalculator, setShowCalculator] = useState(false);
   const [showClearInkConfirm, setShowClearInkConfirm] = useState(false);
   const [mediaCaptureMode, setMediaCaptureMode] = useState<'audio' | 'video' | null>(null);
@@ -929,6 +933,7 @@ export const App: React.FC = () => {
         }}
         onOpenSearch={() => setShowSearch(true)}
         onOpenCalendar={() => setShowCalendarModal(true)}
+        onOpenTasks={() => setShowTasksModal(true)}
         onOpenCalculator={() => setShowCalculator((v) => !v)}
         onOpenSync={() => setShowSyncModal(true)}
         onOpenSettings={() => setShowSettingsModal(true)}
@@ -1019,6 +1024,7 @@ export const App: React.FC = () => {
                   showRuler={activeTab === 'draw' && showRuler}
                   inkToShape={inkToShape}
                   isDark={isDark}
+                  zoom={zoom}
                   onChange={(inkStrokes, immediate) =>
                     updatePage(activePage.id, { inkStrokes }, immediate)
                   }
@@ -1097,6 +1103,7 @@ export const App: React.FC = () => {
 
         {showSearch && <SearchModal onClose={() => setShowSearch(false)} />}
         {showCalendarModal && <CalendarOverviewModal onClose={() => setShowCalendarModal(false)} />}
+        {showTasksModal && <TasksModal onClose={() => setShowTasksModal(false)} />}
         {showCalculator && (
           <FloatingCalculator
             onInsertResult={(val) => insertTextIntoActivePage(val)}

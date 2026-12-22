@@ -8,6 +8,7 @@ import {
   type BackupAssetBlob,
 } from '@core/export/exportImport';
 import { importOneNoteFile } from '@core/export/oneNoteImport';
+import { triggerAppPrint } from '@core/print/printPage';
 import { formatLocalYmd } from '@core/jalali/jalali';
 import {
   checkForAppUpdate,
@@ -461,7 +462,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onTestNotification
                 type="button"
                 onClick={() => {
                   onClose();
-                  setTimeout(() => window.print(), 150);
+                  setTimeout(() => triggerAppPrint('Nota-Document'), 150);
                 }}
                 className="flex min-h-[40px] items-center gap-1.5 rounded-lg border border-border bg-elevated px-3 hover:bg-muted"
               >
