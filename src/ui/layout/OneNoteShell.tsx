@@ -28,10 +28,12 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { formatDigits } from '@core/i18n';
 import { SECTION_COLORS } from '@core/models/types';
 import { useNotebookStore } from '@store/useNotebookStore';
 import { useSettingsStore, type ThemeMode } from '@store/useSettingsStore';
 import { useSyncStore } from '@store/useSyncStore';
+import { useTaskStore } from '@store/useTaskStore';
 import { ConfirmDialog } from '@ui/common/ConfirmDialog';
 import { ContextMenu, type ContextMenuItem } from '@ui/common/ContextMenu';
 
@@ -83,8 +85,9 @@ export const OneNoteShell: React.FC<OneNoteShellProps> = ({
   onOpenSettings,
   onOpenSync,
 }) => {
-  const { theme, setTheme } = useSettingsStore();
+  const { theme, digitMode, setTheme } = useSettingsStore();
   const { status: syncStatus, providerKind } = useSyncStore();
+  const pendingTasksCount = useTaskStore((s) => s.tasks.filter((t) => !t.completed).length);
   const {
     notebooks,
     selectedNotebookId,
@@ -402,7 +405,7 @@ export const OneNoteShell: React.FC<OneNoteShellProps> = ({
               className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold text-ink transition-colors hover:bg-muted"
               title="مدیریت و تغییر دفترچه (کلیک یا کلیک‌راست)"
             >
-              <span className="max-w-[180px] truncate">{currentNotebook?.title ?? 'یادنامه'}</span>
+              <span className="max-w-[180px] truncate">{currentNotebook?.title ?? 'نوتا'}</span>
               <ChevronDown className="h-3.5 w-3.5 text-ink-muted" />
             </button>
 
@@ -654,11 +657,16 @@ export const OneNoteShell: React.FC<OneNoteShellProps> = ({
               <button
                 type="button"
                 onClick={onOpenTasks}
-                className="flex h-10 w-10 items-center justify-center rounded-lg text-ink-muted transition-all duration-150 hover:bg-muted active:scale-95"
+                className="relative flex h-10 w-10 items-center justify-center rounded-lg text-ink-muted transition-all duration-150 hover:bg-muted active:scale-95"
                 title="تسک‌ها و تاریخچه"
                 aria-label="تسک‌ها"
               >
                 <ListTodo className="h-5 w-5 text-indigo-600" />
+                {pendingTasksCount > 0 && (
+                  <span className="pointer-events-none absolute -top-0.5 -end-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 text-[9px] font-bold text-white shadow-xs">
+                    {formatDigits(pendingTasksCount > 99 ? '99+' : pendingTasksCount, digitMode)}
+                  </span>
+                )}
               </button>
 
               <button
@@ -885,9 +893,16 @@ export const OneNoteShell: React.FC<OneNoteShellProps> = ({
           <button
             type="button"
             onClick={onOpenTasks}
-            className="flex flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[10px] font-medium text-ink-muted hover:text-ink"
+            className="relative flex flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[10px] font-medium text-ink-muted hover:text-ink"
           >
-            <ListTodo className="h-5 w-5 text-indigo-600" />
+            <div className="relative">
+              <ListTodo className="h-5 w-5 text-indigo-600" />
+              {pendingTasksCount > 0 && (
+                <span className="pointer-events-none absolute -top-1 -end-2 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-indigo-600 px-1 text-[8px] font-bold text-white">
+                  {formatDigits(pendingTasksCount > 99 ? '99+' : pendingTasksCount, digitMode)}
+                </span>
+              )}
+            </div>
             <span>تسک‌ها</span>
           </button>
           <button

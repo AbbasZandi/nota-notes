@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Bell, Calendar, Check, Pencil, Tag, Trash2 } from 'lucide-react';
+import { Bell, Check, CheckCircle2, Circle, Pencil, Tag, Trash2, X } from 'lucide-react';
 import { formatJalaliDate, formatRelativePersian } from '@core/jalali/jalali';
 import { DEFAULT_TAGS, type Page } from '@core/models/types';
 import { useNotebookStore } from '@store/useNotebookStore';
@@ -21,7 +21,7 @@ export const PageMetaBar: React.FC<PageMetaBarProps> = ({ page, readOnly = false
   const [customTag, setCustomTag] = useState('');
   const [editingTag, setEditingTag] = useState<string | null>(null);
   const [editingTagValue, setEditingTagValue] = useState('');
-  const [pickerMode, setPickerMode] = useState<'none' | 'due' | 'reminder'>('none');
+  const [showReminderPicker, setShowReminderPicker] = useState(false);
   const tagMenuRef = useRef<HTMLDivElement | null>(null);
   const tagBtnRef = useRef<HTMLButtonElement | null>(null);
 
@@ -76,6 +76,12 @@ export const PageMetaBar: React.FC<PageMetaBarProps> = ({ page, readOnly = false
     setCustomTag('');
   };
 
+  const effectiveReminder = page.reminderAt ?? page.dueDate;
+  const hasTimeInReminder = Boolean(page.reminderAt);
+  const isOverdueReminder = Boolean(
+    effectiveReminder && !page.completed && new Date(effectiveReminder).getTime() < Date.now(),
+  );
+
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-ink-muted">
       <span title={formatJalaliDate(page.updatedAt, { digitMode, showTime: true, showGregorian: true })}>
@@ -90,41 +96,75 @@ export const PageMetaBar: React.FC<PageMetaBarProps> = ({ page, readOnly = false
 
       <span className="text-border">|</span>
 
-      {/* Due Date */}
-      <button
-        type="button"
-        disabled={readOnly}
-        onClick={() => !readOnly && setPickerMode('due')}
-        className={`flex items-center gap-1 rounded-full px-2 py-0.5 transition-colors disabled:opacity-60 ${
-          page.dueDate ? 'bg-accent-soft text-accent' : 'hover:bg-muted'
-        }`}
-      >
-        <Calendar className="h-3.5 w-3.5" />
-        <span>
-          {page.dueDate
-            ? `سررسید: ${formatJalaliDate(page.dueDate, { digitMode })}`
-            : 'سررسید'}
-        </span>
-      </button>
+      {/* Unified Smart Reminder (merges legacy dueDate + reminderAt into one clean control) */}
+      <div className="inline-flex items-center gap-1">
+        {effectiveReminder && (
+          <button
+            type="button"
+            disabled={readOnly}
+            onClick={() =>
+              !readOnly &&
+              updatePage(
+                page.id,
+                { completed: !page.completed },
+                true,
+              )
+            }
+            className={`flex h-6 w-6 items-center justify-center rounded-full transition-colors disabled:opacity-60 ${
+              page.completed
+                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                : 'text-ink-muted hover:bg-muted hover:text-emerald-600'
+            }`}
+            title={page.completed ? 'علامت‌زدن به‌عنوان انجام‌نشده' : 'علامت‌زدن یادآور به‌عنوان انجام‌شده'}
+            aria-label="وضعیت انجام یادآور"
+          >
+            {page.completed ? <CheckCircle2 className="h-3.5 w-3.5" /> : <Circle className="h-3.5 w-3.5" />}
+          </button>
+        )}
 
-      {/* Reminder */}
-      <button
-        type="button"
-        disabled={readOnly}
-        onClick={() => !readOnly && setPickerMode('reminder')}
-        className={`flex items-center gap-1 rounded-full px-2.5 py-0.5 transition-colors disabled:opacity-60 ${
-          page.reminderAt
-            ? 'border border-indigo-300 bg-indigo-100 font-medium text-indigo-900 dark:border-indigo-700/70 dark:bg-indigo-950/60 dark:text-indigo-200'
-            : 'hover:bg-muted'
-        }`}
-      >
-        <Bell className="h-3.5 w-3.5" />
-        <span>
-          {page.reminderAt
-            ? `یادآور: ${formatJalaliDate(page.reminderAt, { digitMode, showTime: true })}`
-            : 'یادآور'}
-        </span>
-      </button>
+        <button
+          type="button"
+          disabled={readOnly}
+          onClick={() => !readOnly && setShowReminderPicker(true)}
+          className={`flex items-center gap-1 rounded-full px-2.5 py-0.5 transition-all duration-150 disabled:opacity-60 ${
+            effectiveReminder
+              ? page.completed
+                ? 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 line-through opacity-80 dark:text-emerald-300'
+                : isOverdueReminder
+                  ? 'border border-rose-400/50 bg-rose-500/12 font-medium text-rose-700 dark:text-rose-300'
+                  : 'border border-indigo-300 bg-indigo-100 font-medium text-indigo-900 dark:border-indigo-700/70 dark:bg-indigo-950/60 dark:text-indigo-200'
+              : 'hover:bg-muted'
+          }`}
+        >
+          <Bell className="h-3.5 w-3.5" />
+          <span>
+            {effectiveReminder
+              ? `یادآور: ${formatJalaliDate(effectiveReminder, {
+                  digitMode,
+                  showTime: hasTimeInReminder,
+                })}`
+              : 'یادآور'}
+          </span>
+        </button>
+
+        {effectiveReminder && !readOnly && (
+          <button
+            type="button"
+            onClick={() =>
+              updatePage(
+                page.id,
+                { reminderAt: null, dueDate: null, reminderFired: false, completed: false },
+                true,
+              )
+            }
+            className="flex h-5 w-5 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-rose-500/15 hover:text-rose-600"
+            title="حذف یادآور"
+            aria-label="حذف یادآور"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        )}
+      </div>
 
       <span className="text-border">|</span>
 
@@ -259,27 +299,27 @@ export const PageMetaBar: React.FC<PageMetaBarProps> = ({ page, readOnly = false
         )}
       </div>
 
-      {pickerMode !== 'none' &&
+      {showReminderPicker &&
         createPortal(
           <JalaliDatePicker
-            title={pickerMode === 'reminder' ? 'تنظیم یادآور شمسی' : 'تنظیم سررسید شمسی'}
-            includeTime={pickerMode === 'reminder'}
-            initialIso={pickerMode === 'reminder' ? page.reminderAt : page.dueDate}
+            title="تنظیم زمان یادآور صفحه"
+            includeTime
+            initialIso={effectiveReminder}
             onSelect={(iso) => {
-              if (pickerMode === 'reminder') {
-                updatePage(page.id, { reminderAt: iso, reminderFired: false }, true);
-              } else {
-                updatePage(page.id, { dueDate: iso }, true);
-              }
+              updatePage(
+                page.id,
+                { reminderAt: iso, dueDate: null, reminderFired: false },
+                true,
+              );
             }}
             onClear={() => {
-              if (pickerMode === 'reminder') {
-                updatePage(page.id, { reminderAt: null, reminderFired: false }, true);
-              } else {
-                updatePage(page.id, { dueDate: null }, true);
-              }
+              updatePage(
+                page.id,
+                { reminderAt: null, dueDate: null, reminderFired: false, completed: false },
+                true,
+              );
             }}
-            onClose={() => setPickerMode('none')}
+            onClose={() => setShowReminderPicker(false)}
           />,
           document.body,
         )}

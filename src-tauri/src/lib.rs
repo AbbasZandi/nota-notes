@@ -3,6 +3,7 @@ mod credentials;
 mod db;
 mod lan_sync;
 mod oauth;
+mod updater_ext;
 #[cfg(target_os = "windows")]
 mod windows_ext;
 
@@ -106,6 +107,7 @@ pub fn run() {
             lan_sync::sync_host_status,
             lan_sync::sync_host_start,
             lan_sync::sync_host_stop,
+            updater_ext::download_and_install_windows_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

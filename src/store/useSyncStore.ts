@@ -8,6 +8,7 @@ import { DropboxProvider, OneDriveProvider, type SyncProvider } from '@core/sync
 import { getPlatform } from '@platform/index';
 import { useCalendarStore } from './useCalendarStore';
 import { useNotebookStore } from './useNotebookStore';
+import { useTaskStore } from './useTaskStore';
 
 export type CloudProviderKind = 'none' | 'onedrive' | 'dropbox' | 'host';
 export type SyncStateKind = 'disconnected' | 'synced' | 'syncing' | 'offline' | 'error';
@@ -411,18 +412,23 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
         getLocalState: () => {
           const s = useNotebookStore.getState();
           const cal = useCalendarStore.getState();
+          const tsk = useTaskStore.getState();
           return {
             notebooks: s.notebooks,
             sectionGroups: s.sectionGroups,
             sections: s.sections,
             pages: s.pages,
             meetings: cal.meetings,
+            tasks: tsk.tasks,
           };
         },
         applyRemote: async (data) => {
           await useNotebookStore.getState().applyRemoteEntities(data);
           if (data.meetings && data.meetings.length > 0) {
             await useCalendarStore.getState().mergeMeetings(data.meetings);
+          }
+          if (data.tasks && data.tasks.length > 0) {
+            useTaskStore.getState().mergeTasks(data.tasks);
           }
         },
         markPagesSynced: async (synced) => {

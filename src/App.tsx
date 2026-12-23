@@ -1,13 +1,14 @@
 import React, { Suspense, useEffect, useRef, useState } from 'react';
 import type { Editor } from '@tiptap/react';
 import { FilePlus } from 'lucide-react';
-import { getPlatform } from '@platform/index';
+import { getPlatform, isTauriRuntime } from '@platform/index';
 import { base64ToBytes, bytesToBase64 } from '@core/crypto/e2ee';
 import { formatJalaliDate, formatLocalYmd } from '@core/jalali/jalali';
 import { createId, type AttachmentRef, type CanvasImage } from '@core/models/types';
 import { playNotificationChime } from '@core/notifications/notificationSound';
 import {
   checkForAppUpdate,
+  downloadAndInstallAppUpdate,
   getAutoCheckUpdates,
   isAndroidClient,
   type UpdateCheckResult,
@@ -23,6 +24,7 @@ import { useSettingsStore, type NotificationPosition } from '@store/useSettingsS
 import { useSyncStore } from '@store/useSyncStore';
 import { useCalendarStore } from '@store/useCalendarStore';
 import { useHandwritingStore } from '@store/useHandwritingStore';
+import { useTaskStore } from '@store/useTaskStore';
 import { computeStrokeBBox, mergeBBoxes } from '@core/ink/handwritingRecognizer';
 import { OneNoteShell, type RibbonTab } from '@ui/layout/OneNoteShell';
 import { SectionsColumn } from '@ui/sidebar/SectionsColumn';
@@ -142,16 +144,36 @@ export const App: React.FC = () => {
     pageId?: string;
   } | null>(null);
   const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Silent automatic update check once per session (Windows & Android)
+  const runAutomaticUpdateInstall = async (res: UpdateCheckResult) => {
+    setAvailableUpdate(res);
+    setInstallingUpdate(true);
+    try {
+      await useNotebookStore.getState().flushPendingSaves();
+      await downloadAndInstallAppUpdate(res);
+    } catch (err) {
+      setInstallingUpdate(false);
+      setToastNotification({
+        title: 'خطا در نصب خودکار به‌روزرسانی',
+        body: err instanceof Error ? err.message : 'لطفاً مجدداً روی نصب کلیک کنید.',
+      });
+    }
+  };
+
+  // Automatic update check & direct background download/install when auto-update is enabled (Windows & Android)
   useEffect(() => {
     if (!getAutoCheckUpdates()) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     const t = setTimeout(() => {
       void checkForAppUpdate().then((res) => {
         if (res.status === 'available') {
-          setAvailableUpdate(res);
+          if (res.isDirectBinary && isTauriRuntime()) {
+            void runAutomaticUpdateInstall(res);
+          } else {
+            setAvailableUpdate(res);
+          }
         }
       });
     }, 4500);
@@ -348,6 +370,7 @@ export const App: React.FC = () => {
       for (const page of state.pages) {
         if (
           page.deleted ||
+          page.completed ||
           !activeSecIds.has(page.sectionId) ||
           !page.reminderAt ||
           page.reminderFired
@@ -356,10 +379,27 @@ export const App: React.FC = () => {
         }
         const ts = new Date(page.reminderAt).getTime();
         if (!Number.isNaN(ts) && ts <= now) {
-          const title = 'یادآور یادنامه';
+          const title = 'یادآور نوتا';
           const body = page.title || 'یادداشت بدون عنوان';
           showAppNotification({ title, body, pageId: page.id, sendNative: true });
           state.updatePage(page.id, { reminderFired: true }, true);
+        }
+      }
+
+      const taskState = useTaskStore.getState();
+      for (const task of taskState.tasks) {
+        if (task.completed || task.reminderFired || !task.dueDate || task.dueDate.length <= 10) {
+          continue;
+        }
+        const ts = new Date(task.dueDate).getTime();
+        if (!Number.isNaN(ts) && ts <= now) {
+          showAppNotification({
+            title: 'یادآور تسک نوتا',
+            body: task.title,
+            pageId: task.linkedPageId ?? undefined,
+            sendNative: true,
+          });
+          taskState.updateTask(task.id, { reminderFired: true }, false);
         }
       }
 
@@ -715,12 +755,14 @@ export const App: React.FC = () => {
         }
       }
       const meetings = useCalendarStore.getState().meetings;
+      const tasks = useTaskStore.getState().tasks;
       const json = exportBackupJson({
         notebooks,
         sectionGroups,
         sections,
         pages,
         meetings,
+        tasks,
         assets,
       });
       await getPlatform().dialogs.saveFile(
@@ -782,9 +824,12 @@ export const App: React.FC = () => {
       if (bundle.meetings && bundle.meetings.length > 0) {
         await useCalendarStore.getState().mergeMeetings(bundle.meetings);
       }
+      if (bundle.tasks && bundle.tasks.length > 0) {
+        useTaskStore.getState().mergeTasks(bundle.tasks);
+      }
       setToastNotification({
         title: 'بازیابی پشتیبان انجام شد',
-        body: `${bundle.notebooks.length} دفترچه، ${bundle.pages.length} صفحه، ${restoredAssets} فایل و ${bundle.meetings?.length ?? 0} جلسه بازیابی شد.`,
+        body: `${bundle.notebooks.length} دفترچه، ${bundle.pages.length} صفحه، ${restoredAssets} فایل، ${bundle.meetings?.length ?? 0} جلسه و ${bundle.tasks?.length ?? 0} تسک بازیابی شد.`,
       });
     } catch (err) {
       setToastNotification({
@@ -878,11 +923,16 @@ export const App: React.FC = () => {
         (m, c) => Math.max(m, c.y + Math.max(c.height, 28)),
         0,
       );
+      const htrStartX = inkBox
+        ? locale === 'fa'
+          ? Math.max(20, Math.min(340, Math.round(1200 - inkBox.maxX)))
+          : Math.max(20, Math.min(260, Math.round(inkBox.minX)))
+        : 24;
       nextContainers = [
         ...activePage.containers,
         {
           id: createId(),
-          x: inkBox ? Math.max(20, Math.min(260, Math.round(inkBox.minX))) : 24,
+          x: htrStartX,
           y: replaceInk && inkBox ? Math.max(20, Math.round(inkBox.minY)) : Math.max(20, maxBottom + 18),
           width: 420,
           height: 28,
@@ -1024,6 +1074,7 @@ export const App: React.FC = () => {
                   showRuler={activeTab === 'draw' && showRuler}
                   inkToShape={inkToShape}
                   isDark={isDark}
+                  isRtl={locale === 'fa'}
                   zoom={zoom}
                   onChange={(inkStrokes, immediate) =>
                     updatePage(activePage.id, { inkStrokes }, immediate)
@@ -1121,30 +1172,35 @@ export const App: React.FC = () => {
           <div className="no-print animate-modal-pop fixed bottom-16 start-1/2 z-[150] flex w-[min(94vw,420px)] -translate-x-1/2 items-center justify-between gap-2 rounded-2xl border border-emerald-500/40 bg-elevated/95 px-3.5 py-2.5 text-xs shadow-2xl backdrop-blur-md md:bottom-5">
             <div className="min-w-0 flex-1">
               <div className="font-bold text-emerald-700 dark:text-emerald-400">
-                نسخه جدید نوتا ({availableUpdate.latestVersion}) آماده است
+                {installingUpdate
+                  ? `در حال دریافت و نصب خودکار نسخه ${availableUpdate.latestVersion}...`
+                  : `نسخه جدید نوتا (${availableUpdate.latestVersion}) آماده است`}
               </div>
               <div className="truncate text-[11px] text-ink-muted">
-                نسخه فعلی: {availableUpdate.currentVersion}
+                {installingUpdate
+                  ? 'لطفاً چند لحظه صبر کنید تا نصب آغاز شود'
+                  : `نسخه فعلی: ${availableUpdate.currentVersion}`}
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
+              {!installingUpdate && (
+                <button
+                  type="button"
+                  onClick={() => void runAutomaticUpdateInstall(availableUpdate)}
+                  className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                >
+                  {isAndroidClient() ? 'نصب خودکار APK' : 'دانلود و نصب خودکار'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
-                  const targetUrl = availableUpdate.assetUrl ?? availableUpdate.releaseUrl;
-                  if (targetUrl) void getPlatform().openExternalUrl(targetUrl);
+                  setInstallingUpdate(false);
                   setAvailableUpdate(null);
                 }}
-                className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700"
-              >
-                {isAndroidClient() ? 'دانلود APK' : 'دانلود و نصب'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setAvailableUpdate(null)}
                 className="rounded-lg border border-border px-2 py-1.5 text-[11px] text-ink-muted hover:bg-muted"
               >
-                بعداً
+                {installingUpdate ? 'پنهان' : 'بعداً'}
               </button>
             </div>
           </div>
@@ -1154,7 +1210,7 @@ export const App: React.FC = () => {
           <SettingsModal
             onTestNotification={() =>
               showAppNotification({
-                title: 'تست اعلان یادنامه',
+                title: 'تست اعلان نوتا',
                 body: 'صدای اعلان و محل نمایش انتخابی شما با موفقیت فعال است.',
                 sendNative: true,
               })

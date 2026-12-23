@@ -1,5 +1,6 @@
 import DOMPurify from 'dompurify';
 import type { CalendarMeeting, Notebook, Page, Section, SectionGroup } from '@core/models/types';
+import type { TaskItem } from '@store/useTaskStore';
 
 export interface BackupAssetBlob {
   hash: string;
@@ -15,6 +16,7 @@ export interface FullBackupBundle {
   sections: Section[];
   pages: Page[];
   meetings?: CalendarMeeting[];
+  tasks?: TaskItem[];
   assets?: BackupAssetBlob[];
 }
 
@@ -63,6 +65,7 @@ export function parseBackupJson(raw: string): FullBackupBundle {
     sections: parsed.sections,
     pages: parsed.pages.map(sanitizeBackupPage),
     meetings: Array.isArray(parsed.meetings) ? parsed.meetings : [],
+    tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
     assets: Array.isArray(parsed.assets) ? parsed.assets : [],
   };
 }

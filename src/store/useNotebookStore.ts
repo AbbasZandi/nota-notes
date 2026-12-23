@@ -61,6 +61,7 @@ interface NotebookState {
       parentPageId?: string | null;
       containers?: Page['containers'];
       tags?: string[];
+      reminderAt?: string | null;
     },
   ) => Promise<Page>;
   updatePage: (id: string, patch: Partial<Page>, immediate?: boolean) => void;
@@ -420,7 +421,7 @@ export const useNotebookStore = create<NotebookState>((set, get) => ({
         containers: [
           {
             id: createId(),
-            x: 24,
+            x: 12,
             y: 16,
             width: 520,
             height: 44,
@@ -834,13 +835,13 @@ export const useNotebookStore = create<NotebookState>((set, get) => ({
       order: maxOrder + 1,
       tags: options?.tags ?? [],
       dueDate: null,
-      reminderAt: null,
+      reminderAt: options?.reminderAt ?? null,
       completed: false,
       containers: options?.containers ?? [
         {
           id: createId(),
-          x: 24,
-          y: 20,
+          x: 12,
+          y: 16,
           width: 360,
           height: 28,
           zIndex: 1,
@@ -881,6 +882,7 @@ export const useNotebookStore = create<NotebookState>((set, get) => ({
     if (
       pagesContentEqual(current, candidate) &&
       exactContainersSame &&
+      candidate.createdAt === current.createdAt &&
       candidate.order === current.order &&
       Boolean(candidate.reminderFired) === Boolean(current.reminderFired)
     ) {

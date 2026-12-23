@@ -12,6 +12,7 @@ import { triggerAppPrint } from '@core/print/printPage';
 import { formatLocalYmd } from '@core/jalali/jalali';
 import {
   checkForAppUpdate,
+  downloadAndInstallAppUpdate,
   getAutoCheckUpdates,
   getSavedGithubRepo,
   isAndroidClient,
@@ -28,6 +29,7 @@ import {
   type NotificationPosition,
   type ThemeMode,
 } from '@store/useSettingsStore';
+import { useTaskStore } from '@store/useTaskStore';
 
 interface SettingsModalProps {
   onTestNotification?: () => void;
@@ -85,6 +87,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onTestNotification
   const [githubRepo, setGithubRepo] = useState<string>(() => getSavedGithubRepo());
   const [autoCheck, setAutoCheck] = useState<boolean>(() => getAutoCheckUpdates());
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingManualUpdate, setInstallingManualUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const isDesktop = isTauriRuntime();
 
@@ -140,6 +143,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onTestNotification
       sections,
       pages,
       meetings: useCalendarStore.getState().meetings,
+      tasks: useTaskStore.getState().tasks,
       assets,
     });
     const ok = await getPlatform().dialogs.saveFile(
@@ -172,6 +176,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onTestNotification
       });
       if (bundle.meetings && bundle.meetings.length > 0) {
         await useCalendarStore.getState().mergeMeetings(bundle.meetings);
+      }
+      if (bundle.tasks && bundle.tasks.length > 0) {
+        useTaskStore.getState().mergeTasks(bundle.tasks);
       }
       setStatusMsg('پشتیبان با موفقیت بازیابی شد.');
     } catch (err) {
@@ -236,7 +243,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onTestNotification
     >
       <div className="animate-modal-pop max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-border bg-elevated p-5 shadow-2xl">
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-base font-bold text-ink">تنظیمات یادنامه</h2>
+          <h2 className="text-base font-bold text-ink">تنظیمات نوتا</h2>
           <button
             type="button"
             onClick={onClose}
@@ -472,11 +479,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onTestNotification
             </div>
           </div>
 
-          {/* GitHub Auto-Update Checker (Windows & Android) */}
+          {/* GitHub Auto-Update Checker & Installer (Windows & Android) */}
           <div className="space-y-2.5 rounded-xl border border-border bg-surface p-3">
             <div className="font-semibold text-ink">به‌روزرسانی خودکار برنامه (GitHub)</div>
             <label className="flex cursor-pointer items-center justify-between text-[11px]">
-              <span className="text-ink">بررسی خودکار نسخه جدید هنگام بازکردن برنامه</span>
+              <span className="text-ink">دریافت و نصب خودکار نسخه جدید از گیت‌هاب</span>
               <input
                 type="checkbox"
                 checked={autoCheck}
@@ -497,7 +504,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onTestNotification
               />
               <button
                 type="button"
-                disabled={checkingUpdate}
+                disabled={checkingUpdate || installingManualUpdate}
                 onClick={() => void handleCheckUpdates()}
                 className="flex shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
               >
@@ -515,25 +522,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onTestNotification
                       : 'bg-danger/10 text-danger'
                 }`}
               >
-                <span>{updateInfo.message}</span>
-                {updateInfo.status === 'available' && (updateInfo.assetUrl || updateInfo.releaseUrl) && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void getPlatform().openExternalUrl(
-                        (updateInfo.assetUrl ?? updateInfo.releaseUrl)!,
-                      )
-                    }
-                    className="flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 font-medium text-white hover:bg-emerald-700"
-                  >
-                    <ExternalLink className="h-3 w-3" />
-                    <span>
-                      {isAndroidClient()
-                        ? 'دانلود نسخه اندروید (.apk)'
-                        : 'دانلود نصاب ویندوز (.exe)'}
-                    </span>
-                  </button>
-                )}
+                <span>
+                  {installingManualUpdate
+                    ? 'در حال دریافت و اجرای نصاب...'
+                    : updateInfo.message}
+                </span>
+                {updateInfo.status === 'available' &&
+                  (updateInfo.assetUrl || updateInfo.releaseUrl) && (
+                    <button
+                      type="button"
+                      disabled={installingManualUpdate}
+                      onClick={() => {
+                        setInstallingManualUpdate(true);
+                        void flushPendingSaves()
+                          .then(() => downloadAndInstallAppUpdate(updateInfo))
+                          .catch((err) => {
+                            setStatusMsg(
+                              err instanceof Error ? err.message : 'خطا در نصب خودکار.',
+                            );
+                          })
+                          .finally(() => setInstallingManualUpdate(false));
+                      }}
+                      className="flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      <span>
+                        {isAndroidClient()
+                          ? 'دریافت و نصب خودکار APK'
+                          : 'دریافت و نصب خودکار (.exe)'}
+                      </span>
+                    </button>
+                  )}
               </div>
             )}
           </div>

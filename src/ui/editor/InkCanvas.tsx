@@ -1,4 +1,4 @@
-import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { getStroke } from 'perfect-freehand';
 import { RotateCcw, RotateCw } from 'lucide-react';
 import { eraseStrokesAlongSweep } from '@core/ink/inkGeometry';
@@ -83,6 +83,7 @@ interface InkCanvasProps {
   showRuler: boolean;
   inkToShape?: boolean;
   isDark?: boolean;
+  isRtl?: boolean;
   zoom?: number;
   onChange: (strokes: InkStroke[], immediate?: boolean) => void;
   onAutoExpand?: (x: number, y: number) => void;
@@ -90,6 +91,7 @@ interface InkCanvasProps {
 
 const DEFAULT_RULER_WIDTH = 460;
 const RULER_HEIGHT = 52;
+export const RTL_INK_ANCHOR_WIDTH = 1200;
 
 export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
   (
@@ -104,6 +106,7 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
       showRuler,
       inkToShape = false,
       isDark = false,
+      isRtl = true,
       zoom = 100,
       onChange,
       onAutoExpand,
@@ -120,7 +123,12 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
     const [eraserCursor, setEraserCursor] = useState<[number, number] | null>(null);
 
     // OneNote-style Ruler state (center x, y, width, angleDeg) + multi-touch two-finger gesture tracking
-    const [ruler, setRuler] = useState({ x: 380, y: 240, width: DEFAULT_RULER_WIDTH, angle: 0 });
+    const [ruler, setRuler] = useState(() => ({
+      x: isRtl ? RTL_INK_ANCHOR_WIDTH - 340 : 380,
+      y: 240,
+      width: DEFAULT_RULER_WIDTH,
+      angle: 0,
+    }));
     const rulerDrag = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
     const rulerResize = useRef<{
       side: 'left' | 'right';
@@ -135,9 +143,33 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
     const lockedRulerEdge = useRef<'top' | 'bottom' | null>(null);
 
     const svgRef = useRef<SVGSVGElement | null>(null);
+    const [svgWidth, setSvgWidth] = useState<number>(0);
+
+    useLayoutEffect(() => {
+      const el = svgRef.current;
+      if (!el) return;
+      const measure = () => {
+        const w = el.clientWidth;
+        if (w > 0) setSvgWidth(w);
+      };
+      measure();
+      if (typeof ResizeObserver === 'undefined') return;
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }, []);
+
+    // Anchor RTL ink coordinates to the right edge of the stage (matching insetInlineStart text blocks & title)
+    // while keeping +x increasing left-to-right so HTR, shape snapping, lasso, and ruler never mirror!
+    const rtlOffsetX = isRtl && svgWidth > 0 ? svgWidth - RTL_INK_ANCHOR_WIDTH : 0;
+    const rtlOffsetXRef = useRef(rtlOffsetX);
+    rtlOffsetXRef.current = rtlOffsetX;
     const activePenPointerId = useRef<number | null>(null);
+    const hasEverSeenPenRef = useRef<boolean>(false);
     const lastPenActivityAtRef = useRef<number>(0);
     const barrelErasingRef = useRef<boolean>(false);
+    const activeTouchStrokePointerId = useRef<number | null>(null);
+    const draftRafIdRef = useRef<number | null>(null);
     const movingSelectionStart = useRef<[number, number] | null>(null);
     const gestureStartStrokes = useRef<InkStroke[] | null>(null);
     const liveStrokesRef = useRef<InkStroke[]>(strokes);
@@ -173,14 +205,16 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
       if (!showRuler || !svgRef.current) return;
       const cw = svgRef.current.clientWidth;
       if (cw > 0) {
+        const off = isRtl ? cw - RTL_INK_ANCHOR_WIDTH : 0;
         setRuler((r) => {
           const fitWidth = Math.max(240, Math.min(r.width, cw - 48));
           const half = fitWidth / 2 + 16;
-          const clampedX = Math.max(half, Math.min(cw - half, r.x));
-          return { ...r, width: fitWidth, x: clampedX };
+          const visualX = r.x + off;
+          const clampedVisualX = Math.max(half, Math.min(cw - half, visualX));
+          return { ...r, width: fitWidth, x: clampedVisualX - off };
         });
       }
-    }, [showRuler]);
+    }, [showRuler, isRtl]);
 
     useEffect(() => {
       setSelectedIds(new Set());
@@ -208,11 +242,17 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
     const beginExternalPenStroke = (nativeEvent: PointerEvent) => {
       const svgEl = svgRef.current;
       if (!svgEl) return;
+      hasEverSeenPenRef.current = true;
+      lastPenActivityAtRef.current = Date.now();
+      // Immediately cancel any accidental palm/touch draft that landed milliseconds before the pen!
+      activeTouchStrokePointerId.current = null;
+      draftPointsRef.current = null;
       const computePt = (ev: PointerEvent, isStart: boolean): [number, number, number] => {
         const rect = svgEl.getBoundingClientRect();
         const scaleX = svgEl.clientWidth > 0 ? rect.width / svgEl.clientWidth : 1;
         const scaleY = svgEl.clientHeight > 0 ? rect.height / svgEl.clientHeight : 1;
-        const rawX = (ev.clientX - rect.left) / scaleX;
+        const liveOffset = isRtl && svgEl.clientWidth > 0 ? svgEl.clientWidth - RTL_INK_ANCHOR_WIDTH : 0;
+        const rawX = (ev.clientX - rect.left) / scaleX - liveOffset;
         const rawY = (ev.clientY - rect.top) / scaleY;
         const [sx, sy] = projectOntoRuler(rawX, rawY, isStart);
         return [sx, sy, ev.pressure > 0 ? ev.pressure : 0.5];
@@ -227,9 +267,17 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
 
       const handleMove = (ev: PointerEvent) => {
         if (ev.pointerId !== targetPointerId) return;
-        const pt = computePt(ev, false);
-        latestInkConfigRef.current.onAutoExpand?.(pt[0], pt[1]);
-        collected.push(pt);
+        lastPenActivityAtRef.current = Date.now();
+        const coalesced = typeof ev.getCoalescedEvents === 'function' ? ev.getCoalescedEvents() : [];
+        if (coalesced.length > 1) {
+          for (const ce of coalesced) {
+            collected.push(computePt(ce, false));
+          }
+        } else {
+          collected.push(computePt(ev, false));
+        }
+        const lastPt = collected[collected.length - 1]!;
+        latestInkConfigRef.current.onAutoExpand?.(lastPt[0], lastPt[1]);
         setDraftPoints([...collected]);
       };
 
@@ -363,7 +411,8 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
       const svgEl = svgRef.current!;
       const rect = svgEl.getBoundingClientRect();
       const { scaleX, scaleY } = getSvgScale();
-      const rawX = (e.clientX - rect.left) / scaleX;
+      const liveOffset = isRtl && svgEl.clientWidth > 0 ? svgEl.clientWidth - RTL_INK_ANCHOR_WIDTH : rtlOffsetXRef.current;
+      const rawX = (e.clientX - rect.left) / scaleX - liveOffset;
       const rawY = (e.clientY - rect.top) / scaleY;
       const [sx, sy] =
         tool === 'pen' || tool === 'highlighter'
@@ -399,6 +448,7 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
       const clearStuckPen = (ev: PointerEvent) => {
         if (ev.pointerType === 'pen' && activePenPointerId.current === ev.pointerId) {
           activePenPointerId.current = null;
+          lastPenActivityAtRef.current = Date.now();
         }
       };
       const clearAllPen = () => {
@@ -411,24 +461,53 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
         window.removeEventListener('pointerup', clearStuckPen);
         window.removeEventListener('pointercancel', clearStuckPen);
         window.removeEventListener('blur', clearAllPen);
+        if (draftRafIdRef.current !== null) {
+          cancelAnimationFrame(draftRafIdRef.current);
+        }
       };
     }, []);
 
+    const cancelInFlightTouchDraft = () => {
+      activeTouchStrokePointerId.current = null;
+      if (draftRafIdRef.current !== null) {
+        cancelAnimationFrame(draftRafIdRef.current);
+        draftRafIdRef.current = null;
+      }
+      draftPointsRef.current = null;
+      setDraftPoints(null);
+      lassoPolyRef.current = null;
+      setLassoPoly(null);
+    };
+
     const shouldRejectPalm = (e: React.PointerEvent): boolean => {
       if (e.pointerType === 'pen') {
+        hasEverSeenPenRef.current = true;
         activePenPointerId.current = e.pointerId;
         lastPenActivityAtRef.current = Date.now();
+        // If a resting palm started a bogus touch stroke right before pen contact, abort it immediately!
+        if (activeTouchStrokePointerId.current !== null) {
+          cancelInFlightTouchDraft();
+        }
         return false;
       }
-      if (!palmRejection) return false;
       if (e.pointerType === 'touch') {
-        // Strict stylus-active protection: when user is writing with a pen,
-        // prevent fingers/palm from accidentally drawing for 4 seconds after pen contact.
-        if (activePenPointerId.current !== null) return true;
-        if (lastPenActivityAtRef.current > 0 && Date.now() - lastPenActivityAtRef.current < 4000) {
-          return true;
+        // Always reject wide palm/wrist contact patches (>38px contact geometry or >22px touch radius)
+        if (e.width > 38 || e.height > 38) return true;
+        // When palmRejection ("قلم" mode) is enabled AND a hardware stylus has been detected on this device,
+        // strictly dedicate single-touch to non-drawing (only stylus draws; fingers pan/pinch)!
+        if (palmRejection) {
+          if (hasEverSeenPenRef.current) return true;
+          if (activePenPointerId.current !== null) return true;
+          if (lastPenActivityAtRef.current > 0 && Date.now() - lastPenActivityAtRef.current < 8000) {
+            return true;
+          }
+        } else {
+          // Even when palmRejection toggle is off, never let palm draw simultaneously while pen is touching
+          if (activePenPointerId.current !== null) return true;
+          if (lastPenActivityAtRef.current > 0 && Date.now() - lastPenActivityAtRef.current < 1500) {
+            return true;
+          }
         }
-        if (e.width > 58 || e.height > 58) return true;
       }
       return false;
     };
@@ -463,12 +542,20 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
           const pts = Array.from(twoFingerScroll.current.pointers.values());
           twoFingerScroll.current.lastMidX = (pts[0]!.x + pts[1]!.x) / 2;
           twoFingerScroll.current.lastMidY = (pts[0]!.y + pts[1]!.y) / 2;
-          draftPointsRef.current = null;
-          setDraftPoints(null);
+          cancelInFlightTouchDraft();
+          return;
+        }
+        // Single-finger scroll in pen-only mode when stylus is present on device
+        if (palmRejection && hasEverSeenPenRef.current) {
+          twoFingerScroll.current.lastMidX = e.clientX;
+          twoFingerScroll.current.lastMidY = e.clientY;
           return;
         }
       }
       if (shouldRejectPalm(e)) return;
+      if (e.pointerType === 'touch') {
+        activeTouchStrokePointerId.current = e.pointerId;
+      }
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
       } catch {
@@ -529,19 +616,33 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
       if (e.pointerType === 'touch' && twoFingerScroll.current.pointers.has(e.pointerId)) {
         twoFingerScroll.current.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
         if (twoFingerScroll.current.pointers.size >= 2) {
-          const pts = Array.from(twoFingerScroll.current.pointers.values());
-          const midX = (pts[0]!.x + pts[1]!.x) / 2;
-          const midY = (pts[0]!.y + pts[1]!.y) / 2;
-          if (twoFingerScroll.current.lastMidX !== null && twoFingerScroll.current.lastMidY !== null) {
-            const dx = twoFingerScroll.current.lastMidX - midX;
-            const dy = twoFingerScroll.current.lastMidY - midY;
-            const scroller = svgRef.current?.closest('.overflow-auto');
-            if (scroller) scroller.scrollBy(dx, dy);
-          }
-          twoFingerScroll.current.lastMidX = midX;
-          twoFingerScroll.current.lastMidY = midY;
+          // Let FreeformCanvas's unified 2-finger pinch-zoom + pan handler smoothly drive zoom & scroll!
+          cancelInFlightTouchDraft();
           return;
         }
+        // Smooth single-finger pan when stylus device is active and palmRejection is ON!
+        if (
+          palmRejection &&
+          hasEverSeenPenRef.current &&
+          activePenPointerId.current === null &&
+          twoFingerScroll.current.lastMidX !== null &&
+          twoFingerScroll.current.lastMidY !== null
+        ) {
+          const dx = twoFingerScroll.current.lastMidX - e.clientX;
+          const dy = twoFingerScroll.current.lastMidY - e.clientY;
+          const scroller = svgRef.current?.closest('.overflow-auto');
+          if (scroller) scroller.scrollBy(dx, dy);
+          twoFingerScroll.current.lastMidX = e.clientX;
+          twoFingerScroll.current.lastMidY = e.clientY;
+          return;
+        }
+      }
+      if (e.pointerType === 'touch' && (e.width > 38 || e.height > 38)) {
+        // Mid-stroke palm spread detection: cancel accidental palm smear!
+        if (activeTouchStrokePointerId.current === e.pointerId) {
+          cancelInFlightTouchDraft();
+        }
+        return;
       }
       if (shouldRejectPalm(e)) return;
       const pt = localPoint(e, false);
@@ -580,16 +681,50 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
       }
 
       if (draftPointsRef.current) {
-        const nextPts = [...draftPointsRef.current, pt];
+        const nativeEv = e.nativeEvent;
+        const coalesced =
+          typeof nativeEv.getCoalescedEvents === 'function' ? nativeEv.getCoalescedEvents() : [];
+        let nextPts: [number, number, number][];
+        if (coalesced.length > 1) {
+          const svgEl = svgRef.current!;
+          const rect = svgEl.getBoundingClientRect();
+          const { scaleX, scaleY } = getSvgScale();
+          const liveOffset =
+            isRtl && svgEl.clientWidth > 0
+              ? svgEl.clientWidth - RTL_INK_ANCHOR_WIDTH
+              : rtlOffsetXRef.current;
+          const extra: [number, number, number][] = coalesced.map((ce) => {
+            const rx = (ce.clientX - rect.left) / scaleX - liveOffset;
+            const ry = (ce.clientY - rect.top) / scaleY;
+            const [sx, sy] =
+              tool === 'pen' || tool === 'highlighter'
+                ? projectOntoRuler(rx, ry, false)
+                : [rx, ry];
+            return [sx, sy, ce.pressure > 0 ? ce.pressure : 0.5];
+          });
+          nextPts = [...draftPointsRef.current, ...extra];
+        } else {
+          nextPts = [...draftPointsRef.current, pt];
+        }
         draftPointsRef.current = nextPts;
-        setDraftPoints(nextPts);
+        if (draftRafIdRef.current === null) {
+          draftRafIdRef.current = requestAnimationFrame(() => {
+            draftRafIdRef.current = null;
+            if (draftPointsRef.current) {
+              setDraftPoints(draftPointsRef.current);
+            }
+          });
+        }
       }
     };
 
     const resetPointerTracking = (e: React.PointerEvent) => {
       if (e.pointerType === 'touch') {
         twoFingerScroll.current.pointers.delete(e.pointerId);
-        if (twoFingerScroll.current.pointers.size < 2) {
+        if (activeTouchStrokePointerId.current === e.pointerId) {
+          activeTouchStrokePointerId.current = null;
+        }
+        if (twoFingerScroll.current.pointers.size === 0) {
           twoFingerScroll.current.lastMidX = null;
           twoFingerScroll.current.lastMidY = null;
         }
@@ -597,6 +732,7 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
       lockedRulerEdge.current = null;
       if (e.pointerType === 'pen' && activePenPointerId.current === e.pointerId) {
         activePenPointerId.current = null;
+        lastPenActivityAtRef.current = Date.now();
       }
     };
 
@@ -763,55 +899,57 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
             isDrawingToolActive ? 'z-40 cursor-crosshair touch-none' : 'pointer-events-none z-10'
           }`}
         >
-          {renderedPaths.map(({ stroke, displayColor, d }) => (
-            <path
-              key={stroke.id}
-              d={d}
-              fill={displayColor}
-              fillOpacity={stroke.opacity}
-              transform={
-                selectedIds.has(stroke.id) && lassoDelta
-                  ? `translate(${lassoDelta[0]}, ${lassoDelta[1]})`
-                  : undefined
-              }
-              stroke={selectedIds.has(stroke.id) ? '#7c3aed' : 'none'}
-              strokeWidth={selectedIds.has(stroke.id) ? 1.5 : 0}
-            />
-          ))}
-          {draftPath && (
-            <path
-              d={draftPath}
-              fill={resolveDisplayColor(color)}
-              fillOpacity={tool === 'highlighter' ? 0.35 : 1}
-            />
-          )}
-          {lassoPoly && lassoPoly.length > 1 && (
-            <polygon
-              points={lassoPoly.map(([x, y]) => `${x},${y}`).join(' ')}
-              fill="rgba(124, 58, 237, 0.1)"
-              stroke="#7c3aed"
-              strokeDasharray="4 4"
-              strokeWidth={1.5}
-            />
-          )}
-          {isDrawingToolActive &&
-            (barrelErasingRef.current || tool === 'eraser-point' || tool === 'eraser-stroke') &&
-            eraserCursor && (
-              <circle
-                cx={eraserCursor[0]}
-                cy={eraserCursor[1]}
-                r={eraserRadius}
-                fill={
-                  tool === 'eraser-point'
-                    ? 'rgba(236, 72, 153, 0.12)'
-                    : 'rgba(244, 63, 94, 0.10)'
+          <g transform={rtlOffsetX !== 0 ? `translate(${rtlOffsetX}, 0)` : undefined}>
+            {renderedPaths.map(({ stroke, displayColor, d }) => (
+              <path
+                key={stroke.id}
+                d={d}
+                fill={displayColor}
+                fillOpacity={stroke.opacity}
+                transform={
+                  selectedIds.has(stroke.id) && lassoDelta
+                    ? `translate(${lassoDelta[0]}, ${lassoDelta[1]})`
+                    : undefined
                 }
-                stroke={tool === 'eraser-point' ? '#ec4899' : '#f43f5e'}
-                strokeWidth={1.5}
-                strokeDasharray={tool === 'eraser-stroke' ? '3 2' : undefined}
-                pointerEvents="none"
+                stroke={selectedIds.has(stroke.id) ? '#7c3aed' : 'none'}
+                strokeWidth={selectedIds.has(stroke.id) ? 1.5 : 0}
+              />
+            ))}
+            {draftPath && (
+              <path
+                d={draftPath}
+                fill={resolveDisplayColor(color)}
+                fillOpacity={tool === 'highlighter' ? 0.35 : 1}
               />
             )}
+            {lassoPoly && lassoPoly.length > 1 && (
+              <polygon
+                points={lassoPoly.map(([x, y]) => `${x},${y}`).join(' ')}
+                fill="rgba(124, 58, 237, 0.1)"
+                stroke="#7c3aed"
+                strokeDasharray="4 4"
+                strokeWidth={1.5}
+              />
+            )}
+            {isDrawingToolActive &&
+              (barrelErasingRef.current || tool === 'eraser-point' || tool === 'eraser-stroke') &&
+              eraserCursor && (
+                <circle
+                  cx={eraserCursor[0]}
+                  cy={eraserCursor[1]}
+                  r={eraserRadius}
+                  fill={
+                    tool === 'eraser-point'
+                      ? 'rgba(236, 72, 153, 0.12)'
+                      : 'rgba(244, 63, 94, 0.10)'
+                  }
+                  stroke={tool === 'eraser-point' ? '#ec4899' : '#f43f5e'}
+                  strokeWidth={1.5}
+                  strokeDasharray={tool === 'eraser-stroke' ? '3 2' : undefined}
+                  pointerEvents="none"
+                />
+              )}
+          </g>
         </svg>
 
         {/* Interactive Translucent OneNote Straightedge Ruler (two-finger rotate/move, scroll wheel, +/-15°) */}
@@ -924,7 +1062,7 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
             }}
             style={{
               position: 'absolute',
-              left: ruler.x - ruler.width / 2,
+              left: ruler.x + rtlOffsetX - ruler.width / 2,
               top: ruler.y - RULER_HEIGHT / 2,
               width: ruler.width,
               height: RULER_HEIGHT,

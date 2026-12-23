@@ -12,6 +12,7 @@ import {
   MapPin,
   Pencil,
   Plus,
+  Star,
   Trash2,
   Users,
   X,
@@ -615,31 +616,60 @@ export const CalendarOverviewModal: React.FC<CalendarOverviewModalProps> = ({ on
                 </div>
               ) : (
                 <>
-                  {filteredTasks.map((t) => (
-                    <div
-                      key={t.id}
-                      className="animate-list-enter flex items-center gap-2 rounded-xl border border-amber-500/30 bg-elevated p-2.5 text-xs"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => toggleTaskComplete(t.id)}
-                        className="shrink-0 text-amber-600 hover:opacity-80"
-                        aria-label="تغییر وضعیت تسک"
+                  {filteredTasks.map((t) => {
+                    const subCount = t.subtasks?.length ?? 0;
+                    const subDone = t.subtasks?.filter((s) => s.completed).length ?? 0;
+                    const hasTaskTime = Boolean(t.dueDate && t.dueDate.length > 10);
+                    return (
+                      <div
+                        key={t.id}
+                        className="animate-list-enter flex items-center gap-2 rounded-xl border border-amber-500/30 bg-elevated p-2.5 text-xs transition-colors hover:border-amber-500/60"
                       >
-                        {t.completed ? (
-                          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                        ) : (
-                          <Circle className="h-4 w-4" />
-                        )}
-                      </button>
-                      <div className="min-w-0 flex-1">
-                        <div className={`truncate font-semibold ${t.completed ? 'text-ink-muted line-through' : 'text-ink'}`}>
-                          {t.title}
+                        <button
+                          type="button"
+                          onClick={() => toggleTaskComplete(t.id)}
+                          className="shrink-0 text-amber-600 hover:opacity-80"
+                          aria-label="تغییر وضعیت تسک"
+                        >
+                          {t.completed ? (
+                            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                          ) : (
+                            <Circle className="h-4 w-4" />
+                          )}
+                        </button>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1">
+                            {t.starred && <Star className="h-3 w-3 shrink-0 fill-amber-400 text-amber-500" />}
+                            <span
+                              className={`truncate font-semibold ${
+                                t.completed ? 'text-ink-muted line-through' : 'text-ink'
+                              }`}
+                            >
+                              {t.title}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-ink-muted">
+                            <span className="font-medium text-amber-600">
+                              {t.category ? `تسک • ${t.category}` : 'تسک'}
+                            </span>
+                            {hasTaskTime && t.dueDate && (
+                              <span>
+                                ساعت{' '}
+                                {formatJalaliDate(t.dueDate, { digitMode, showTime: true })
+                                  .split(' ')
+                                  .pop()}
+                              </span>
+                            )}
+                            {subCount > 0 && (
+                              <span>
+                                ({formatDigits(subDone, digitMode)}/{formatDigits(subCount, digitMode)} مرحله)
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        <div className="text-[10px] text-amber-600">تسک</div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                   {filteredMeetings.map((m) => (
                     <div
                       key={m.id}
@@ -698,31 +728,39 @@ export const CalendarOverviewModal: React.FC<CalendarOverviewModalProps> = ({ on
                     </div>
                   ))}
 
-                  {filteredPages.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => {
-                        selectPage(p.id);
-                        onClose();
-                      }}
-                      className="animate-list-enter flex w-full flex-col rounded-xl border border-border bg-elevated px-3 py-2 text-start transition-colors hover:border-accent"
-                    >
-                      <span className="truncate text-xs font-semibold text-ink">
-                        {p.title || 'صفحه بدون عنوان'}
-                      </span>
-                      <div className="mt-1 flex flex-wrap gap-2 text-[11px] text-ink-muted">
-                        {p.dueDate && (
-                          <span>سررسید: {formatJalaliDate(p.dueDate, { digitMode })}</span>
+                  {filteredPages.map((p) => {
+                    const effectiveRem = p.reminderAt ?? p.dueDate;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          selectPage(p.id);
+                          onClose();
+                        }}
+                        className="animate-list-enter flex w-full flex-col rounded-xl border border-border bg-elevated px-3 py-2 text-start transition-colors hover:border-accent"
+                      >
+                        <span
+                          className={`truncate text-xs font-semibold ${
+                            p.completed ? 'text-ink-muted line-through' : 'text-ink'
+                          }`}
+                        >
+                          {p.title || 'صفحه بدون عنوان'}
+                        </span>
+                        {effectiveRem && (
+                          <div className="mt-1 flex flex-wrap gap-2 text-[11px]">
+                            <span className="font-medium text-indigo-700 dark:text-indigo-300">
+                              یادآور:{' '}
+                              {formatJalaliDate(effectiveRem, {
+                                digitMode,
+                                showTime: Boolean(p.reminderAt),
+                              })}
+                            </span>
+                          </div>
                         )}
-                        {p.reminderAt && (
-                          <span className="font-medium text-indigo-700 dark:text-indigo-300">
-                            یادآور: {formatJalaliDate(p.reminderAt, { digitMode, showTime: true })}
-                          </span>
-                        )}
-                      </div>
-                    </button>
-                  ))}
+                      </button>
+                    );
+                  })}
                 </>
               )}
             </div>

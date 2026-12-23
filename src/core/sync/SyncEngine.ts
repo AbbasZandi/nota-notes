@@ -10,6 +10,7 @@ import {
   type SectionGroup,
   type SyncOutboxItem,
 } from '@core/models/types';
+import type { TaskItem } from '@store/useTaskStore';
 import type { SyncProvider } from './SyncProvider';
 
 export interface SyncManifest {
@@ -19,6 +20,7 @@ export interface SyncManifest {
   sectionGroups: SectionGroup[];
   sections: Section[];
   meetings?: CalendarMeeting[];
+  tasks?: TaskItem[];
 }
 
 export interface SyncContext {
@@ -30,6 +32,7 @@ export interface SyncContext {
     sections: Section[];
     pages: Page[];
     meetings?: CalendarMeeting[];
+    tasks?: TaskItem[];
   };
   applyRemote: (data: {
     notebooks?: Notebook[];
@@ -37,6 +40,7 @@ export interface SyncContext {
     sections?: Section[];
     pages?: Page[];
     meetings?: CalendarMeeting[];
+    tasks?: TaskItem[];
   }) => Promise<void>;
   markPagesSynced?: (
     synced: Array<{ id: string; revision: number; deviceId: string }>,
@@ -105,6 +109,7 @@ export function isPageMeaningfullyEmpty(p: Page): boolean {
  */
 export function pagesContentEqual(a: Page, b: Page): boolean {
   if (a.title !== b.title) return false;
+  if (a.createdAt !== b.createdAt) return false;
   if (a.sectionId !== b.sectionId) return false;
   if ((a.parentPageId ?? null) !== (b.parentPageId ?? null)) return false;
   if (Boolean(a.deleted) !== Boolean(b.deleted)) return false;
@@ -238,6 +243,7 @@ export class SyncEngine {
             sectionGroups: mergeByUpdatedAt(currentLocal.sectionGroups, manifest.sectionGroups),
             sections: mergeByUpdatedAt(currentLocal.sections, manifest.sections),
             meetings: Array.isArray(manifest.meetings) ? manifest.meetings : undefined,
+            tasks: Array.isArray(manifest.tasks) ? manifest.tasks : undefined,
           });
         }
         continue;
@@ -475,7 +481,12 @@ export class SyncEngine {
       await this.ctx.markPagesSynced(newlySyncedBases);
     }
 
-    if (manifestDirty || report.uploadedPages > 0 || (!cursor && remoteIsEmpty)) {
+    if (
+      manifestDirty ||
+      report.uploadedPages > 0 ||
+      (freshLocal.tasks && freshLocal.tasks.length > 0) ||
+      (!cursor && remoteIsEmpty)
+    ) {
       const manifest: SyncManifest = {
         schemaVersion: 1,
         updatedAt: nowIso(),
@@ -483,6 +494,7 @@ export class SyncEngine {
         sectionGroups: freshLocal.sectionGroups,
         sections: freshLocal.sections,
         meetings: freshLocal.meetings,
+        tasks: freshLocal.tasks,
       };
       const mName = this.ctx.e2eePassphrase ? 'manifest.enc' : 'manifest.json';
       await this.provider.put(mName, await this.encodeJson(manifest));

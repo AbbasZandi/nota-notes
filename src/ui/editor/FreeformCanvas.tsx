@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { DOMSerializer } from '@tiptap/pm/model';
 import type { Editor } from '@tiptap/react';
 import {
   ArrowLeftRight,
+  Calendar,
   Clipboard,
   Copy,
   Download,
@@ -10,6 +12,7 @@ import {
   GripVertical,
   Maximize2,
   Paperclip,
+  Pencil,
   PlusSquare,
   Redo2,
   RemoveFormatting,
@@ -41,6 +44,8 @@ import { getPlatform } from '@platform/index';
 import { breakHistoryCoalesce, useNotebookStore } from '@store/useNotebookStore';
 import { useSettingsStore } from '@store/useSettingsStore';
 import { ContextMenu, type ContextMenuItem } from '@ui/common/ContextMenu';
+import { JalaliDatePicker } from '@ui/calendar/JalaliDatePicker';
+import { RTL_INK_ANCHOR_WIDTH } from './InkCanvas';
 import { TipTapBlock } from './TipTapBlock';
 
 interface FreeformCanvasProps {
@@ -624,12 +629,15 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
     lineHeight,
   } = useSettingsStore();
   const canvasRef = useRef<HTMLDivElement | null>(null);
+  const zoomWrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasPinchRef = useRef<{
     startDist: number;
     startZoom: number;
+    liveZoom: number;
     lastMidX: number;
     lastMidY: number;
   } | null>(null);
+  const dragRafRef = useRef<number | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const editorsMapRef = useRef<Map<string, Editor>>(new Map());
   const containerElsMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -694,6 +702,7 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
   } | null>(null);
   const [extraInkHeight, setExtraInkHeight] = useState(0);
   const [canvasClientW, setCanvasClientW] = useState(0);
+  const [editingPageDate, setEditingPageDate] = useState(false);
 
   useEffect(() => {
     const el = canvasRef.current;
@@ -755,10 +764,19 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
             : ds.origH,
       };
       liveRectRef.current = next;
-      setLiveRect(next);
+      if (dragRafRef.current === null) {
+        dragRafRef.current = requestAnimationFrame(() => {
+          dragRafRef.current = null;
+          setLiveRect(liveRectRef.current);
+        });
+      }
     };
 
     const stopDrag = () => {
+      if (dragRafRef.current !== null) {
+        cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
       const ds = dragState.current;
       const finalRect = liveRectRef.current;
       dragState.current = null;
@@ -830,8 +848,8 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
       const rect = stageEl.getBoundingClientRect();
       const scale = Math.max(0.5, zoom / 100);
       const isRtl = document.documentElement.dir === 'rtl';
-      const x = Math.max(16, Math.round((isRtl ? rect.right - clientX : clientX - rect.left) / scale));
-      const y = Math.max(16, Math.round((clientY - rect.top) / scale));
+      const x = Math.max(8, Math.round((isRtl ? rect.right - clientX : clientX - rect.left) / scale));
+      const y = Math.max(12, Math.round((clientY - rect.top) / scale));
       return { x, y };
     },
     [zoom],
@@ -846,13 +864,13 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
     const blockW = initialContent ? 440 : isDesktopStage ? 480 : 340;
     const stageWidth = stageRef.current?.clientWidth ?? 0;
     const clampedX =
-      stageWidth > blockW + 24
-        ? Math.max(16, Math.min(x, stageWidth - Math.min(blockW, 240)))
-        : Math.max(16, x);
+      stageWidth > blockW + 16
+        ? Math.max(10, Math.min(x, stageWidth - Math.min(blockW, 220)))
+        : Math.max(10, x);
     const next: NoteContainer = {
       id,
       x: clampedX,
-      y: Math.max(16, y),
+      y: Math.max(14, y),
       width: blockW,
       height: 28,
       zIndex: maxZ + 1,
@@ -884,8 +902,8 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
           containers: [
             {
               id: resetId,
-              x: 24,
-              y: 20,
+              x: 12,
+              y: 16,
               width: 360,
               height: 28,
               zIndex: 1,
@@ -1122,20 +1140,22 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
     for (const s of page.inkStrokes) {
       for (const pt of s.points) {
         if (pt[1] > maxY) maxY = pt[1];
+        const distFromStart = locale === 'fa' ? RTL_INK_ANCHOR_WIDTH - pt[0] : pt[0];
+        if (distFromStart > maxX) maxX = distFromStart;
       }
     }
     maxContentXRef.current = maxX;
     return maxY;
-  }, [page.containers, canvasImages, canvasAttachments, page.inkStrokes]);
+  }, [page.containers, canvasImages, canvasAttachments, page.inkStrokes, locale]);
 
   const dynamicCanvasMinHeight = Math.max(maxContentY + 460, 960) + extraInkHeight;
-  // Do NOT expand horizontal minWidth from ink strokes in RTL or on narrow mobile viewports:
-  // growing width in dir="rtl" shifts the stage origin left and throws content/strokes off-screen.
+  // On mobile (<640px) keep width locked to viewport; on desktop (>=640px) allow scrolling left
+  // when wide content or inkdrawn while sidebar was collapsed exceeds the narrowed sidebar-open width.
   const dynamicCanvasMinWidth =
     canvasClientW > 0 && canvasClientW < 640
       ? undefined
-      : maxContentXRef.current > 760
-        ? maxContentXRef.current + 180
+      : maxContentXRef.current > Math.max(760, canvasClientW - 80)
+        ? maxContentXRef.current + 120
         : undefined;
   const handleAutoExpandInk = useCallback(
     (_x: number, y: number) => {
@@ -1157,11 +1177,11 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
       }}
       className="relative flex h-full flex-col overflow-hidden bg-elevated transition-colors duration-200"
     >
-      <div className="relative z-10 ps-11 pe-6 pt-5 pb-2">
+      <div className="relative z-10 ps-5 pe-4 pt-3.5 pb-2 sm:ps-7 sm:pe-6 sm:pt-4">
         {isRuled && (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-y-0 start-6 z-0 w-px bg-rose-500/45"
+            className="pointer-events-none absolute inset-y-0 start-3 z-0 w-px bg-rose-500/45 sm:start-4"
           />
         )}
         <input
@@ -1183,7 +1203,7 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
                   return;
                 }
               }
-              addContainerAt(24, 20);
+              addContainerAt(12, 16);
             }
           }}
           placeholder="عنوان صفحه..."
@@ -1191,9 +1211,38 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
           className="w-full max-w-3xl bg-transparent text-2xl font-semibold tracking-tight text-ink outline-none placeholder:text-ink-muted/45"
         />
         <div className="mt-1.5 h-px w-80 max-w-full bg-border" />
-        <div className="mt-1.5 text-[11px] text-ink-muted">{dateLine}</div>
+        <div className="mt-1.5 flex items-center">
+          {readOnly ? (
+            <span className="text-[11px] text-ink-muted">{dateLine}</span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setEditingPageDate(true)}
+              className="group -ms-1.5 inline-flex items-center gap-1.5 rounded-lg px-1.5 py-0.5 text-[11px] text-ink-muted transition-colors hover:bg-muted/80 hover:text-ink"
+              title="ویرایش تاریخ و ساعت یادداشت"
+            >
+              <Calendar className="h-3 w-3 shrink-0 text-accent/70 transition-colors group-hover:text-accent" />
+              <span>{dateLine}</span>
+              <Pencil className="h-2.5 w-2.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-75" />
+            </button>
+          )}
+        </div>
         {headerExtras}
       </div>
+
+      {editingPageDate &&
+        createPortal(
+          <JalaliDatePicker
+            title="ویرایش تاریخ و ساعت صفحه"
+            includeTime
+            initialIso={page.createdAt}
+            onSelect={(iso) => {
+              updatePage(page.id, { createdAt: iso }, true);
+            }}
+            onClose={() => setEditingPageDate(false)}
+          />,
+          document.body,
+        )}
 
       {/* Freeform Canvas Area */}
       <div
@@ -1235,6 +1284,7 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
           canvasPinchRef.current = {
             startDist: Math.max(12, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY)),
             startZoom: zoom,
+            liveZoom: zoom,
             lastMidX: (t1.clientX + t2.clientX) / 2,
             lastMidY: (t1.clientY + t2.clientY) / 2,
           };
@@ -1242,16 +1292,26 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
         onTouchMove={(e) => {
           const st = canvasPinchRef.current;
           if (!st || e.touches.length !== 2 || !onChangeZoom) return;
+          if (e.cancelable) e.preventDefault();
           const t1 = e.touches[0]!;
           const t2 = e.touches[1]!;
           const dist = Math.max(12, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY));
           const midX = (t1.clientX + t2.clientX) / 2;
           const midY = (t1.clientY + t2.clientY) / 2;
           const ratio = dist / st.startDist;
-          const nextZoom = Math.round(Math.max(50, Math.min(250, st.startZoom * ratio)));
-          if (Math.abs(nextZoom - zoom) >= 2) {
-            onChangeZoom(nextZoom);
+          const liveZ = Math.max(50, Math.min(250, st.startZoom * ratio));
+          st.liveZoom = liveZ;
+
+          // Zero-lag 60fps direct GPU transform on stageRef during pinch (commit React zoom on touchEnd!)
+          const stageEl = stageRef.current;
+          if (stageEl) {
+            stageEl.style.transform = Math.abs(liveZ - 100) < 0.5 ? '' : `scale(${liveZ / 100})`;
           }
+          const wrapEl = zoomWrapperRef.current;
+          if (wrapEl) {
+            wrapEl.style.minHeight = `${Math.round(dynamicCanvasMinHeight * (liveZ / 100))}px`;
+          }
+
           const scroller = canvasRef.current;
           if (scroller) {
             scroller.scrollBy(st.lastMidX - midX, st.lastMidY - midY);
@@ -1260,10 +1320,21 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
           st.lastMidY = midY;
         }}
         onTouchEnd={() => {
+          const st = canvasPinchRef.current;
           canvasPinchRef.current = null;
+          if (st && onChangeZoom) {
+            const committed = Math.round(st.liveZoom);
+            if (committed !== zoom) {
+              onChangeZoom(committed);
+            }
+          }
         }}
         onTouchCancel={() => {
+          const st = canvasPinchRef.current;
           canvasPinchRef.current = null;
+          if (st && onChangeZoom) {
+            onChangeZoom(Math.round(st.liveZoom));
+          }
         }}
         onContextMenu={(e) => {
           if (inkMode || readOnly || isCoarsePointer) return;
@@ -1313,11 +1384,12 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
             addContainerAt(x, Math.max(16, y - 10));
           }
         }}
-        className={`relative min-h-0 flex-1 overflow-auto ps-2 pe-2 py-2 sm:ps-10 sm:pe-5 sm:py-3 ${
+        className={`relative min-h-0 flex-1 overflow-auto overscroll-contain ps-2 pe-2 py-2 sm:ps-4 sm:pe-4 sm:py-2.5 ${
           !readOnly && !inkMode ? 'cursor-text' : ''
         }`}
       >
         <div
+          ref={zoomWrapperRef}
           data-canvas-bg="true"
           style={{
             minHeight: Math.round(dynamicCanvasMinHeight * (zoom / 100)),
@@ -1334,6 +1406,7 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
               ...stageLinesStyle,
               transform: zoom !== 100 ? `scale(${zoom / 100})` : undefined,
               transformOrigin: isRtlLayout ? 'top right' : 'top left',
+              willChange: 'transform',
               minHeight: dynamicCanvasMinHeight,
               minWidth: dynamicCanvasMinWidth,
             }}
@@ -1342,7 +1415,7 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
             {isRuled && (
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-y-0 start-2 z-0 w-px bg-rose-500/45 sm:-start-4"
+                className="pointer-events-none absolute inset-y-0 start-1 z-0 w-px bg-rose-500/45 sm:start-0"
               />
             )}
           {page.containers.map((container) => {

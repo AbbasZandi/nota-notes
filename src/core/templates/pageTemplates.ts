@@ -44,8 +44,8 @@ function makeContainer(content: Record<string, unknown>[], width = 560, height =
   return [
     {
       id: createId(),
-      x: 24,
-      y: 20,
+      x: 12,
+      y: 16,
       width,
       height,
       zIndex: 1,
