@@ -253,7 +253,8 @@ select,
 
 @media print {
   @page {
-    margin: 12mm;
+    size: A4;
+    margin: 10mm;
   }
   html,
   body,
@@ -276,6 +277,13 @@ select,
     min-width: 0 !important;
     width: 100% !important;
     transform: none !important;
+  }
+  [data-canvas-stage='true'] {
+    max-width: 190mm !important;
+    margin-inline: auto !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
   }
   [data-note-container='true'],
   [data-canvas-image='true'],

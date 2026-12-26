@@ -144,6 +144,24 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
 
     const svgRef = useRef<SVGSVGElement | null>(null);
     const [svgWidth, setSvgWidth] = useState<number>(0);
+    const [isPrinting, setIsPrinting] = useState(false);
+
+    useEffect(() => {
+      const enterPrint = () => setIsPrinting(true);
+      const exitPrint = () => setIsPrinting(false);
+      window.addEventListener('beforeprint', enterPrint);
+      window.addEventListener('afterprint', exitPrint);
+      window.addEventListener('nota:prepare-print', enterPrint);
+      const mq = typeof window.matchMedia === 'function' ? window.matchMedia('print') : null;
+      const onMqChange = (e: MediaQueryListEvent) => setIsPrinting(e.matches);
+      mq?.addEventListener?.('change', onMqChange);
+      return () => {
+        window.removeEventListener('beforeprint', enterPrint);
+        window.removeEventListener('afterprint', exitPrint);
+        window.removeEventListener('nota:prepare-print', enterPrint);
+        mq?.removeEventListener?.('change', onMqChange);
+      };
+    }, []);
 
     useLayoutEffect(() => {
       const el = svgRef.current;
@@ -887,11 +905,40 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
       );
     }, [draftPoints, size, tool]);
 
+    // Safe print viewBox computation: when printing or exporting PDF on Windows/Android,
+    // guarantee 100% of all ink strokes fit inside the A4 sheet without left/right clipping!
+    const printMetrics = useMemo(() => {
+      if (!isPrinting || strokes.length === 0) return null;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let maxY = 0;
+      for (const s of strokes) {
+        const pad = Math.max(8, s.size);
+        for (const [x, y] of s.points) {
+          if (x - pad < minX) minX = x - pad;
+          if (x + pad > maxX) maxX = x + pad;
+          if (y + pad > maxY) maxY = y + pad;
+        }
+      }
+      if (!Number.isFinite(minX) || !Number.isFinite(maxX)) return null;
+      const printableW = 794; // exact A4 width at 96dpi
+      const strokeRight = isRtl ? Math.max(maxX, RTL_INK_ANCHOR_WIDTH) : maxX;
+      const strokeLeft = isRtl ? Math.min(minX, RTL_INK_ANCHOR_WIDTH - printableW) : Math.min(0, minX);
+      const vbWidth = Math.max(printableW, strokeRight - strokeLeft + 24);
+      const vbHeight = Math.max(600, maxY + 32);
+      return {
+        viewBox: `${Math.round(strokeLeft - 12)} 0 ${Math.round(vbWidth)} ${Math.round(vbHeight)}`,
+        height: Math.round(vbHeight),
+      };
+    }, [isPrinting, strokes, isRtl]);
+
     return (
       <>
         <svg
           ref={svgRef}
           aria-label="بوم دست‌خط"
+          viewBox={printMetrics?.viewBox}
+          preserveAspectRatio={printMetrics ? 'xMaxYMin meet' : undefined}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
@@ -900,12 +947,15 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
           onContextMenu={(e) => {
             if (isDrawingToolActive) e.preventDefault();
           }}
-          style={{ overflow: 'visible' }}
+          style={{
+            overflow: 'visible',
+            ...(printMetrics ? { width: '100%', height: printMetrics.height } : {}),
+          }}
           className={`absolute inset-0 h-full w-full ${
             isDrawingToolActive ? 'z-40 cursor-crosshair touch-none' : 'pointer-events-none z-10'
           }`}
         >
-          <g transform={rtlOffsetX !== 0 ? `translate(${rtlOffsetX}, 0)` : undefined}>
+          <g transform={!printMetrics && rtlOffsetX !== 0 ? `translate(${rtlOffsetX}, 0)` : undefined}>
             {renderedPaths.map(({ stroke, displayColor, d }) => (
               <path
                 key={stroke.id}

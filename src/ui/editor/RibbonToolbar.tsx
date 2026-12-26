@@ -237,6 +237,8 @@ export const RibbonToolbar: React.FC<RibbonToolbarProps> = ({
   const {
     showGregorianAlongside,
     setShowGregorianAlongside,
+    canvasPageSize,
+    setCanvasPageSize,
     defaultFontFamily,
     defaultFontSize,
   } = useSettingsStore();
@@ -998,6 +1000,36 @@ export const RibbonToolbar: React.FC<RibbonToolbarProps> = ({
             title="بزرگ‌نمایی"
           >
             <ZoomIn className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        <div className="h-5 w-px shrink-0 bg-border" />
+
+        {/* Standard A4 vs Freeform Canvas Size Toggle */}
+        <div className="flex shrink-0 items-center rounded-lg border border-border bg-surface p-0.5 text-[11px]">
+          <button
+            type="button"
+            onClick={() => setCanvasPageSize('a4')}
+            className={`rounded-md px-2 py-0.5 font-medium transition-colors ${
+              canvasPageSize === 'a4'
+                ? 'bg-accent text-white shadow-2xs'
+                : 'text-ink-muted hover:text-ink'
+            }`}
+            title="اندازه استاندارد A4 (مناسب چاپ و PDF بدون بریدگی)"
+          >
+            A4
+          </button>
+          <button
+            type="button"
+            onClick={() => setCanvasPageSize('freeform')}
+            className={`rounded-md px-2 py-0.5 font-medium transition-colors ${
+              canvasPageSize === 'freeform'
+                ? 'bg-accent text-white shadow-2xs'
+                : 'text-ink-muted hover:text-ink'
+            }`}
+            title="بوم آزاد و نامحدود"
+          >
+            آزاد
           </button>
         </div>
 

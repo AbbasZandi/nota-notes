@@ -1,6 +1,6 @@
 [package]
 name = "yadnameh"
-version = "0.1.5"
+version = "0.1.6"
 description = "نوتا (Nota) — دفترچه یادداشت هوشمند فارسی، راست‌به‌چپ و شمسی"
 authors = ["Nota Contributors"]
 edition = "2021"

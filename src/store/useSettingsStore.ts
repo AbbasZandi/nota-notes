@@ -4,6 +4,7 @@ import { getPlatform } from '@platform/index';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type LineHeightMode = 'compact' | 'normal' | 'relaxed';
+export type CanvasPageSize = 'a4' | 'freeform';
 export type NotificationPosition =
   | 'bottom-right'
   | 'bottom-left'
@@ -26,6 +27,7 @@ interface SettingsState {
   notificationSound: boolean;
   notificationPosition: NotificationPosition;
   autoSync: boolean;
+  canvasPageSize: CanvasPageSize;
   setTheme: (theme: ThemeMode) => void;
   setLocale: (locale: Locale) => void;
   setDigitMode: (mode: DigitMode) => void;
@@ -40,6 +42,7 @@ interface SettingsState {
   setNotificationSound: (val: boolean) => void;
   setNotificationPosition: (pos: NotificationPosition) => void;
   setAutoSync: (val: boolean) => void;
+  setCanvasPageSize: (size: CanvasPageSize) => void;
   applyThemeToDom: () => void;
 }
 
@@ -73,6 +76,7 @@ function persistSettings(state: SettingsState): void {
         notificationSound: state.notificationSound,
         notificationPosition: state.notificationPosition,
         autoSync: state.autoSync,
+        canvasPageSize: state.canvasPageSize,
       }),
     );
   } catch {
@@ -97,6 +101,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   notificationSound: initial.notificationSound ?? true,
   notificationPosition: initial.notificationPosition ?? 'bottom-right',
   autoSync: initial.autoSync ?? true,
+  canvasPageSize: initial.canvasPageSize ?? 'a4',
 
   setTheme: (theme) => {
     set({ theme });
@@ -159,6 +164,10 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
   setAutoSync: (autoSync) => {
     set({ autoSync });
+    persistSettings(get());
+  },
+  setCanvasPageSize: (canvasPageSize) => {
+    set({ canvasPageSize });
     persistSettings(get());
   },
   applyThemeToDom: () => {

@@ -659,6 +659,7 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
     defaultFontFamily,
     defaultFontSize,
     lineHeight,
+    canvasPageSize,
   } = useSettingsStore();
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const zoomWrapperRef = useRef<HTMLDivElement | null>(null);
@@ -1198,14 +1199,17 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
   }, [page.containers, canvasImages, canvasAttachments, page.inkStrokes, locale]);
 
   const dynamicCanvasMinHeight = Math.max(maxContentY + 460, 960) + extraInkHeight;
-  // On mobile (<640px) keep width locked to viewport; on desktop (>=640px) allow scrolling left
-  // when wide content or inkdrawn while sidebar was collapsed exceeds the narrowed sidebar-open width.
+  const isA4Mode = canvasPageSize === 'a4';
+  // On mobile (<640px) keep width locked to viewport; visually the canvas always fills 100% width
+  // with zero visible borders or page-break lines, while A4 fitting happens automatically at print/PDF time.
   const dynamicCanvasMinWidth =
     canvasClientW > 0 && canvasClientW < 640
       ? undefined
-      : maxContentXRef.current > Math.max(760, canvasClientW - 80)
-        ? maxContentXRef.current + 120
-        : undefined;
+      : isA4Mode
+        ? undefined
+        : maxContentXRef.current > Math.max(760, canvasClientW - 80)
+          ? maxContentXRef.current + 120
+          : undefined;
   const handleAutoExpandInk = useCallback(
     (_x: number, y: number) => {
       if (y > dynamicCanvasMinHeight - 180) {
@@ -1452,6 +1456,7 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
           <div
             ref={stageRef}
             data-canvas-bg="true"
+            data-canvas-stage="true"
             style={{
               ...stageLinesStyle,
               transform: zoom !== 100 ? `scale(${zoom / 100})` : undefined,
