@@ -472,10 +472,53 @@ export const App: React.FC = () => {
     return null;
   };
 
+  const isEditorInViewport = (ed: Editor | null): boolean => {
+    if (!ed || ed.isDestroyed || !ed.view?.dom?.isConnected) return false;
+    const scroller = document.querySelector<HTMLElement>('[data-canvas-scroller="true"]');
+    if (!scroller) return true;
+    const sRect = scroller.getBoundingClientRect();
+    const eRect = ed.view.dom.getBoundingClientRect();
+    return eRect.bottom >= sRect.top + 8 && eRect.top <= sRect.bottom - 8;
+  };
+
+  const findFreeVisibleCanvasPoint = (
+    offsetX = 20,
+    offsetY = 48,
+    stepY = 38,
+  ): { x: number; y: number } => {
+    const base = getVisibleCanvasPoint(zoom, offsetX, offsetY);
+    if (!activePage) return base;
+    const scroller =
+      typeof document !== 'undefined'
+        ? document.querySelector<HTMLElement>('[data-canvas-scroller="true"]')
+        : null;
+    const scale = Math.max(0.25, zoom / 100);
+    const maxVisY = scroller
+      ? scroller.scrollTop / scale + Math.max(160, scroller.clientHeight / scale - 72)
+      : base.y + 500;
+
+    let x = base.x;
+    let y = base.y;
+    for (let i = 0; i < 20; i++) {
+      const collides = activePage.containers.some(
+        (c) => Math.abs(c.x - x) < 28 && Math.abs(c.y - y) < 24,
+      );
+      if (!collides) break;
+      y += stepY;
+      if (y > maxVisY) {
+        y = base.y + ((i + 1) % 3) * 14;
+        x += 36;
+      }
+    }
+    return { x, y };
+  };
+
   const insertTextIntoActivePage = (text: string) => {
     if (!activePage || readOnly || !text) return;
     const ed = getLiveEditor();
-    if (ed) {
+    // Only insert into an existing block if that block is actually visible inside the user's viewport!
+    // Otherwise (e.g., user scrolled down away from the top block), create a new block right in view.
+    if (ed && isEditorInViewport(ed)) {
       breakHistoryCoalesce();
       if (ed.isFocused) {
         ed.chain().focus().insertContent(text).run();
@@ -485,7 +528,7 @@ export const App: React.FC = () => {
       return;
     }
     const maxZ = activePage.containers.reduce((m, c) => Math.max(m, c.zIndex), 0);
-    const pt = getVisibleCanvasPoint(zoom, 20, 48);
+    const pt = findFreeVisibleCanvasPoint(20, 48, 38);
     updatePage(
       activePage.id,
       {
@@ -536,7 +579,7 @@ export const App: React.FC = () => {
     if (!activePage || readOnly) return;
     breakHistoryCoalesce();
     const ed = getLiveEditor();
-    if (ed) {
+    if (ed && isEditorInViewport(ed)) {
       const prevSize = ed.state.doc.content.size;
       const ok = ed
         .chain()
@@ -560,15 +603,25 @@ export const App: React.FC = () => {
           (!nodes[0].content || nodes[0].content.length === 0))
       );
     };
+    const isContainerInView = (c: (typeof activePage.containers)[number] | undefined) => {
+      if (!c) return false;
+      const scroller = document.querySelector<HTMLElement>('[data-canvas-scroller="true"]');
+      if (!scroller) return true;
+      const scale = Math.max(0.25, zoom / 100);
+      const visTop = scroller.scrollTop / scale;
+      const visBottom = visTop + scroller.clientHeight / scale;
+      return c.y + 40 >= visTop && c.y <= visBottom - 16;
+    };
     const explicitActive = activeContainerId
-      ? activePage.containers.find((c) => c.id === activeContainerId)
+      ? activePage.containers.find((c) => c.id === activeContainerId && isContainerInView(c))
       : undefined;
-    const latestEmpty = [...activePage.containers].reverse().find((c) => isContainerEmptyLocal(c));
+    const latestEmpty = [...activePage.containers]
+      .reverse()
+      .find((c) => isContainerEmptyLocal(c) && isContainerInView(c));
     const targetContainer =
       (explicitActive && isContainerEmptyLocal(explicitActive) ? explicitActive : undefined) ??
       latestEmpty ??
-      explicitActive ??
-      activePage.containers[0];
+      explicitActive;
     const targetIsEmpty = isContainerEmptyLocal(targetContainer);
 
     if (targetContainer && targetIsEmpty) {
@@ -582,7 +635,7 @@ export const App: React.FC = () => {
     }
 
     const maxZ = activePage.containers.reduce((m, c) => Math.max(m, c.zIndex), 0);
-    const pt = getVisibleCanvasPoint(zoom, 20, 64);
+    const pt = findFreeVisibleCanvasPoint(20, 64, 52);
     updatePage(
       activePage.id,
       {

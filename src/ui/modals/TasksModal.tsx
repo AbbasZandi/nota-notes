@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bell,
+  Calendar,
   Check,
   CheckCircle2,
   Circle,
@@ -81,6 +82,19 @@ export const TasksModal: React.FC<TasksModalProps> = ({ onClose }) => {
   }, [onClose, showNewDatePicker, editDateTaskId]);
 
   const todayYmd = formatLocalYmd();
+  const tomorrowYmd = (() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    return formatLocalYmd(d);
+  })();
+  const selectedDueYmd = dueDate
+    ? dueDate.length === 10
+      ? dueDate
+      : (() => {
+          const d = parseIsoLocal(dueDate);
+          return Number.isNaN(d.getTime()) ? null : formatLocalYmd(d);
+        })()
+    : null;
 
   const counts = useMemo(() => {
     const active = tasks.filter((t) => !t.completed).length;
@@ -218,20 +232,61 @@ export const TasksModal: React.FC<TasksModalProps> = ({ onClose }) => {
             </button>
           </div>
 
-          {dueDate && (
-            <div className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-indigo-500/12 px-2.5 py-0.5 text-[11px] font-medium text-indigo-700 dark:text-indigo-300">
+          {/* One-tap quick date chips so user never forgets to schedule a task */}
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setDueDate(selectedDueYmd === todayYmd ? null : todayYmd)}
+              className={`inline-flex h-7 items-center gap-1 rounded-full px-2.5 font-medium transition-colors ${
+                selectedDueYmd === todayYmd
+                  ? 'bg-indigo-600 text-white shadow-2xs'
+                  : 'border border-border bg-elevated text-ink-muted hover:text-ink'
+              }`}
+            >
+              <Calendar className="h-3 w-3" />
+              <span>امروز</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDueDate(selectedDueYmd === tomorrowYmd ? null : tomorrowYmd)}
+              className={`inline-flex h-7 items-center gap-1 rounded-full px-2.5 font-medium transition-colors ${
+                selectedDueYmd === tomorrowYmd
+                  ? 'bg-indigo-600 text-white shadow-2xs'
+                  : 'border border-border bg-elevated text-ink-muted hover:text-ink'
+              }`}
+            >
+              <span>فردا</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowNewDatePicker(true)}
+              className={`inline-flex h-7 items-center gap-1 rounded-full px-2.5 font-medium transition-colors ${
+                dueDate && selectedDueYmd !== todayYmd && selectedDueYmd !== tomorrowYmd
+                  ? 'bg-indigo-600 text-white shadow-2xs'
+                  : 'border border-border bg-elevated text-ink-muted hover:text-ink'
+              }`}
+            >
               <Clock className="h-3 w-3" />
-              <span>{formatJalaliDate(dueDate, { digitMode, showTime: dueDate.length > 10 })}</span>
+              <span>
+                {dueDate && selectedDueYmd !== todayYmd && selectedDueYmd !== tomorrowYmd
+                  ? formatJalaliDate(dueDate, { digitMode, showTime: dueDate.length > 10 })
+                  : dueDate && dueDate.length > 10
+                    ? formatJalaliDate(dueDate, { digitMode, showTime: true })
+                    : 'انتخاب تاریخ و ساعت...'}
+              </span>
+            </button>
+            {dueDate && (
               <button
                 type="button"
                 onClick={() => setDueDate(null)}
-                className="ms-0.5 rounded-full p-0.5 hover:bg-indigo-500/20"
+                className="inline-flex h-7 items-center gap-0.5 rounded-full px-2 text-ink-muted hover:bg-muted hover:text-rose-500"
+                title="حذف تاریخ"
                 aria-label="حذف یادآور"
               >
                 <X className="h-3 w-3" />
               </button>
-            </div>
-          )}
+            )}
+          </div>
         </form>
 
         {/* Simple 4-Pill Filter Bar */}
@@ -402,7 +457,25 @@ export const TasksModal: React.FC<TasksModalProps> = ({ onClose }) => {
                       )}
                     </div>
 
-                    {/* Minimal 2 quick icons: Star + Delete */}
+                    {/* Quick icons: Date + Star + Delete */}
+                    {!task.completed && (
+                      <button
+                        type="button"
+                        onClick={() => setEditDateTaskId(task.id)}
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors ${
+                          task.dueDate
+                            ? overdue
+                              ? 'text-rose-500 hover:bg-muted'
+                              : 'text-indigo-600 hover:bg-muted dark:text-indigo-400'
+                            : 'text-ink-muted/60 hover:bg-muted hover:text-indigo-600'
+                        }`}
+                        title={task.dueDate ? 'تغییر تاریخ و یادآور' : 'تنظیم تاریخ و یادآور'}
+                        aria-label="تاریخ تسک"
+                      >
+                        <Calendar className="h-4 w-4" />
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => toggleTaskStar(task.id)}
