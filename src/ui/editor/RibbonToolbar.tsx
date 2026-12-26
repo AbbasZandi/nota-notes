@@ -34,7 +34,6 @@ import {
   MousePointer,
   Paperclip,
   Pen,
-  PlusSquare,
   Printer,
   Quote,
   Redo2,
@@ -219,7 +218,7 @@ export const RibbonToolbar: React.FC<RibbonToolbarProps> = ({
   onChangePageColor,
   onChangeRuleLines,
   onChangeZoom,
-  onAddContainer,
+  onAddContainer: _onAddContainer,
   onInsertTable,
   onInsertSymbol,
   onToggleActiveBlockDir,
@@ -480,7 +479,6 @@ export const RibbonToolbar: React.FC<RibbonToolbarProps> = ({
     return (
       <div className="animate-fade-slide flex items-center gap-1 whitespace-nowrap">
         {renderUnifiedHistory()}
-        {actionPill(() => onAddContainer(), 'بلوک متن', <PlusSquare className="h-3.5 w-3.5 text-violet-600" />, false, insertDisabled)}
 
         {/* Interactive Table Grid Picker (rendered in Portal so never clipped) */}
         <div className="relative">
@@ -1031,8 +1029,12 @@ export const RibbonToolbar: React.FC<RibbonToolbarProps> = ({
   }
 
   if (activeTab === 'help') {
+    const appVer = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.3';
     return (
       <div className="animate-fade-slide flex items-center gap-3 whitespace-nowrap text-xs text-ink-muted">
+        <span className="rounded-full bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent">
+          نوتا v{appVer}
+        </span>
         <span className="flex items-center gap-1 font-medium text-ink">
           <Keyboard className="h-3.5 w-3.5" />
           میان‌برها:
@@ -1289,7 +1291,6 @@ export const RibbonToolbar: React.FC<RibbonToolbarProps> = ({
 
       {onToggleActiveBlockDir &&
         iconBtn(false, onToggleActiveBlockDir, 'تغییر جهت بلوک', <ArrowLeftRight className="h-4 w-4" />, homeDisabled)}
-      {iconBtn(false, onAddContainer, 'بلوک متن', <PlusSquare className="h-4 w-4 text-violet-600" />, homeDisabled)}
       {iconBtn(false, onInsertImage, 'تصویر', <ImagePlus className="h-4 w-4 text-sky-600" />, homeDisabled)}
       {iconBtn(false, onInsertJalaliDate, 'تاریخ شمسی', <CalendarPlus className="h-4 w-4 text-amber-600" />, homeDisabled)}
     </div>

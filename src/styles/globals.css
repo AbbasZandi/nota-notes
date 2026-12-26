@@ -252,12 +252,46 @@ select,
 }
 
 @media print {
+  @page {
+    margin: 12mm;
+  }
   html,
   body,
   #root,
-  main {
+  main,
+  .h-\[100dvh\],
+  .h-full,
+  .overflow-hidden,
+  .overflow-auto {
     height: auto !important;
+    max-height: none !important;
+    min-height: 0 !important;
     overflow: visible !important;
+    display: block !important;
+    position: static !important;
+    padding: 0 !important;
+  }
+  [data-canvas-bg='true'] {
+    position: relative !important;
+    min-width: 0 !important;
+    width: 100% !important;
+    transform: none !important;
+  }
+  [data-note-container='true'],
+  [data-canvas-image='true'],
+  [data-canvas-attachment='true'] {
+    border: none !important;
+    box-shadow: none !important;
+    background: transparent !important;
+    outline: none !important;
+  }
+  [data-note-container='true'] .ProseMirror,
+  input,
+  textarea {
+    border: none !important;
+    outline: none !important;
+    box-shadow: none !important;
+    background: transparent !important;
   }
   .no-print {
     display: none !important;

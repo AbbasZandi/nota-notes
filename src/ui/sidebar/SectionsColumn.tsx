@@ -28,6 +28,7 @@ export const SectionsColumn: React.FC = () => {
     renameSection,
     setSectionColor,
     reorderSections,
+    movePageToSection,
     deleteSection,
   } = useNotebookStore();
 
@@ -45,6 +46,7 @@ export const SectionsColumn: React.FC = () => {
   } | null>(null);
   const [dragSecId, setDragSecId] = useState<string | null>(null);
   const [dragOverSecId, setDragOverSecId] = useState<string | null>(null);
+  const [dragOverIsPage, setDragOverIsPage] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<{
     secId: string;
     x: number;
@@ -290,17 +292,44 @@ export const SectionsColumn: React.FC = () => {
             <div key={sec.id} className="relative">
               <div
                 draggable
-                onDragStart={() => setDragSecId(sec.id)}
+                onDragStart={(e) => {
+                  setDragSecId(sec.id);
+                  e.dataTransfer.setData('application/x-nota-section', sec.id);
+                  e.dataTransfer.effectAllowed = 'move';
+                }}
                 onDragEnd={() => {
                   setDragSecId(null);
                   setDragOverSecId(null);
+                  setDragOverIsPage(false);
                 }}
                 onDragOver={(e) => {
                   e.preventDefault();
-                  if (dragOverSecId !== sec.id) setDragOverSecId(sec.id);
+                  const isPageDrag = e.dataTransfer.types.includes('application/x-nota-page');
+                  e.dataTransfer.dropEffect = 'move';
+                  if (dragOverSecId !== sec.id || dragOverIsPage !== isPageDrag) {
+                    setDragOverSecId(sec.id);
+                    setDragOverIsPage(isPageDrag);
+                  }
                 }}
-                onDrop={() => {
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    if (dragOverSecId === sec.id) {
+                      setDragOverSecId(null);
+                      setDragOverIsPage(false);
+                    }
+                  }
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const droppedPageId = e.dataTransfer.getData('application/x-nota-page');
                   setDragOverSecId(null);
+                  setDragOverIsPage(false);
+                  if (droppedPageId) {
+                    if (sec.id !== selectedSectionId) {
+                      void movePageToSection(droppedPageId, sec.id);
+                    }
+                    return;
+                  }
                   void handleDropSection(sec.id);
                 }}
                 onContextMenu={(e) => {
@@ -318,11 +347,17 @@ export const SectionsColumn: React.FC = () => {
                     },
                   });
                 }}
-                className={`animate-list-enter group flex min-h-[44px] items-center justify-between gap-1.5 px-2 text-xs transition-all duration-150 ${
+                className={`animate-list-enter group flex min-h-[44px] cursor-grab items-center justify-between gap-1.5 px-2 text-xs transition-all duration-150 active:cursor-grabbing ${
                   isSelected
                     ? 'bg-muted font-semibold text-ink'
                     : 'text-ink/85 hover:bg-muted/50'
-                } ${isDragTarget ? 'border-t-2 border-accent' : ''}`}
+                } ${
+                  isDragTarget
+                    ? dragOverIsPage
+                      ? 'rounded-lg bg-accent-soft/75 ring-2 ring-accent'
+                      : 'border-t-2 border-accent'
+                    : ''
+                }`}
               >
                 <span
                   className="h-6 w-1.5 shrink-0 rounded-full transition-transform duration-150"

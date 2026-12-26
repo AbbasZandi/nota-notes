@@ -29,7 +29,7 @@ import { computeStrokeBBox, mergeBBoxes } from '@core/ink/handwritingRecognizer'
 import { OneNoteShell, type RibbonTab } from '@ui/layout/OneNoteShell';
 import { SectionsColumn } from '@ui/sidebar/SectionsColumn';
 import { PagesSidebar } from '@ui/sidebar/PagesSidebar';
-import { FreeformCanvas, buildInitialTableDoc } from '@ui/editor/FreeformCanvas';
+import { FreeformCanvas, buildInitialTableDoc, getVisibleCanvasPoint } from '@ui/editor/FreeformCanvas';
 import { RibbonToolbar } from '@ui/editor/RibbonToolbar';
 import { SelectionMiniToolbar } from '@ui/editor/SelectionMiniToolbar';
 import { InkCanvas, type InkCanvasHandle } from '@ui/editor/InkCanvas';
@@ -485,11 +485,7 @@ export const App: React.FC = () => {
       return;
     }
     const maxZ = activePage.containers.reduce((m, c) => Math.max(m, c.zIndex), 0);
-    const maxBottom = activePage.containers.reduce((m, c) => {
-      const nodeCount = Array.isArray(c.content?.content) ? c.content.content.length : 1;
-      const estimatedH = Math.max(c.height, 28, nodeCount * 36);
-      return Math.max(m, c.y + estimatedH);
-    }, 0);
+    const pt = getVisibleCanvasPoint(zoom, 20, 48);
     updatePage(
       activePage.id,
       {
@@ -497,8 +493,8 @@ export const App: React.FC = () => {
           ...activePage.containers,
           {
             id: createId(),
-            x: 24,
-            y: Math.max(20, maxBottom + 18),
+            x: pt.x,
+            y: pt.y,
             width: 360,
             height: 28,
             zIndex: maxZ + 1,
@@ -586,11 +582,7 @@ export const App: React.FC = () => {
     }
 
     const maxZ = activePage.containers.reduce((m, c) => Math.max(m, c.zIndex), 0);
-    const maxBottom = activePage.containers.reduce((m, c) => {
-      const nodeCount = Array.isArray(c.content?.content) ? c.content.content.length : 1;
-      const estimatedH = Math.max(c.height, 28, nodeCount * 36);
-      return Math.max(m, c.y + estimatedH);
-    }, 0);
+    const pt = getVisibleCanvasPoint(zoom, 20, 64);
     updatePage(
       activePage.id,
       {
@@ -598,8 +590,8 @@ export const App: React.FC = () => {
           ...activePage.containers,
           {
             id: createId(),
-            x: 24,
-            y: Math.max(20, maxBottom + 16),
+            x: pt.x,
+            y: pt.y,
             width: 420,
             height: 28,
             zIndex: maxZ + 1,
@@ -659,14 +651,15 @@ export const App: React.FC = () => {
       activePage.attachments.reduce((m, a) => Math.max(m, a.zIndex ?? 0), 0),
     );
     const nonImageCount = activePage.attachments.filter((a) => !a.mimeType.startsWith('image/')).length;
+    const pt = getVisibleCanvasPoint(zoom, 28 + (nonImageCount % 3) * 20, 72 + (nonImageCount % 3) * 20);
     const ref: AttachmentRef = {
       id: createId(),
       hash: saved.hash,
       name: file.name,
       mimeType: saved.mimeType,
       size: saved.size,
-      x: 36 + (nonImageCount % 4) * 24,
-      y: 140 + nonImageCount * 28,
+      x: pt.x,
+      y: pt.y,
       width: isVideo ? 360 : 320,
       height: isVideo ? 250 : 112,
       zIndex: maxZ + 1,
@@ -690,6 +683,7 @@ export const App: React.FC = () => {
       existingImages.reduce((m, c) => Math.max(m, c.zIndex), 0),
     );
 
+    const basePt = getVisibleCanvasPoint(zoom, 28, 72);
     for (const f of files) {
       const isImage = f.mimeType.startsWith('image/');
       const isVideo = f.mimeType.startsWith('video/');
@@ -702,8 +696,8 @@ export const App: React.FC = () => {
         name: f.name,
         mimeType: saved.mimeType,
         size: saved.size,
-        x: isImage ? undefined : 36 + newRefs.length * 24,
-        y: isImage ? undefined : 140 + newRefs.length * 28,
+        x: isImage ? undefined : basePt.x + newRefs.length * 20,
+        y: isImage ? undefined : basePt.y + newRefs.length * 24,
         width: isImage ? saved.width : isVideo ? 360 : isAudio ? 320 : 280,
         height: isImage ? saved.height : isVideo ? 250 : isAudio ? 112 : 84,
         zIndex: isImage ? undefined : maxZ,
@@ -718,8 +712,8 @@ export const App: React.FC = () => {
           hash: saved.hash,
           name: f.name,
           mimeType: saved.mimeType,
-          x: 48 + newImgs.length * 24,
-          y: 220 + newImgs.length * 24,
+          x: basePt.x + newImgs.length * 20,
+          y: basePt.y + newImgs.length * 24,
           width: w,
           height: Math.max(140, Math.min(420, h)),
           zIndex: maxZ,

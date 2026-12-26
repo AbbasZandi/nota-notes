@@ -243,7 +243,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onTestNotification
     >
       <div className="animate-modal-pop max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-border bg-elevated p-5 shadow-2xl">
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-base font-bold text-ink">تنظیمات نوتا</h2>
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-bold text-ink">تنظیمات نوتا</h2>
+            <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-semibold text-accent" dir="ltr">
+              v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.3'}
+            </span>
+          </div>
           <button
             type="button"
             onClick={onClose}
@@ -481,7 +486,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onTestNotification
 
           {/* GitHub Auto-Update Checker & Installer (Windows & Android) */}
           <div className="space-y-2.5 rounded-xl border border-border bg-surface p-3">
-            <div className="font-semibold text-ink">به‌روزرسانی خودکار برنامه (GitHub)</div>
+            <div className="flex items-center justify-between gap-2">
+              <div className="font-semibold text-ink">به‌روزرسانی خودکار برنامه (GitHub)</div>
+              <span className="text-[11px] text-ink-muted" dir="ltr">
+                نسخه فعلی: v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.3'}
+              </span>
+            </div>
             <label className="flex cursor-pointer items-center justify-between text-[11px]">
               <span className="text-ink">دریافت و نصب خودکار نسخه جدید از گیت‌هاب</span>
               <input

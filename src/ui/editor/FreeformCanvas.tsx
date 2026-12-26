@@ -7,9 +7,7 @@ import {
   Calendar,
   Clipboard,
   Copy,
-  Download,
   GripHorizontal,
-  GripVertical,
   Maximize2,
   Paperclip,
   Pencil,
@@ -45,8 +43,26 @@ import { breakHistoryCoalesce, useNotebookStore } from '@store/useNotebookStore'
 import { useSettingsStore } from '@store/useSettingsStore';
 import { ContextMenu, type ContextMenuItem } from '@ui/common/ContextMenu';
 import { JalaliDatePicker } from '@ui/calendar/JalaliDatePicker';
+import { FilePreviewModal } from '@ui/modals/FilePreviewModal';
 import { RTL_INK_ANCHOR_WIDTH } from './InkCanvas';
+import { AudioCardPlayer, VideoCardPlayer } from './MediaPlayers';
 import { TipTapBlock } from './TipTapBlock';
+
+export function getVisibleCanvasPoint(
+  zoom = 100,
+  offsetX = 24,
+  offsetY = 56,
+): { x: number; y: number } {
+  if (typeof document === 'undefined') return { x: offsetX, y: Math.max(24, offsetY) };
+  const scroller = document.querySelector<HTMLElement>('[data-canvas-scroller="true"]');
+  const scale = Math.max(0.25, zoom / 100);
+  if (!scroller) return { x: offsetX, y: Math.max(24, offsetY) };
+  const visibleTop = scroller.scrollTop / scale;
+  return {
+    x: Math.max(12, offsetX),
+    y: Math.max(20, Math.round(visibleTop + offsetY)),
+  };
+}
 
 interface FreeformCanvasProps {
   page: Page;
@@ -174,9 +190,10 @@ const DraggableCanvasAttachment = React.memo<{
   readOnly: boolean;
   onStartDrag: (e: React.PointerEvent, rect: { x: number; y: number; width: number; height: number }) => void;
   onStartResize: (e: React.PointerEvent, rect: { x: number; y: number; width: number; height: number }) => void;
+  onRename: (nextName: string) => void;
   onDownload: () => void;
   onRemove: () => void;
-}>(({ att, attKey, fallbackX, fallbackY, liveRect, readOnly, onStartDrag, onStartResize, onDownload, onRemove }) => {
+}>(({ att, attKey, fallbackX, fallbackY, liveRect, readOnly, onStartDrag, onStartResize, onRename, onDownload, onRemove }) => {
   const [src, setSrc] = useState<string | null>(null);
   const [hovered, setHovered] = useState(false);
   const [pinned, setPinned] = useState(false);
@@ -242,14 +259,16 @@ const DraggableCanvasAttachment = React.memo<{
         minHeight: isVideo ? rect.height : undefined,
         zIndex: showChrome ? Math.max(att.zIndex ?? 5, 18) : att.zIndex ?? 5,
       }}
-      className={`flex flex-col rounded-xl border text-xs transition-all duration-150 ${
-        showChrome
-          ? 'border-accent/65 bg-elevated/95 shadow-lg backdrop-blur-xs'
-          : 'border-transparent bg-transparent'
+      className={`flex flex-col rounded-xl text-xs transition-all duration-150 ${
+        isMedia
+          ? 'border-0 bg-transparent'
+          : showChrome
+            ? 'border border-accent/65 bg-elevated/95 shadow-lg backdrop-blur-xs'
+            : 'border border-transparent bg-transparent'
       }`}
     >
-      {/* Floating drag/action bar — stays open when tapped on phone until tapping outside */}
-      {showChrome && (
+      {/* Floating drag/action bar — only needed for generic non-media files on hover/tap */}
+      {showChrome && !isMedia && (
         <div
           onPointerDown={(e) => {
             e.stopPropagation();
@@ -277,7 +296,7 @@ const DraggableCanvasAttachment = React.memo<{
               className="flex h-6 w-6 items-center justify-center rounded text-accent hover:bg-muted"
               title="ذخیره فایل"
             >
-              <Download className="h-3.5 w-3.5" />
+              <Paperclip className="h-3.5 w-3.5" />
             </button>
             <button
               type="button"
@@ -295,47 +314,60 @@ const DraggableCanvasAttachment = React.memo<{
         </div>
       )}
 
-      {/* Body: clean borderless video/audio player or minimal file pill */}
-      <div className={isMedia ? 'p-0.5' : 'p-1'}>
+      {/* Body: sleek draggable Audio/Video player or minimal file pill */}
+      <div className={isMedia ? 'p-0' : 'p-1'}>
         {isVideo ? (
           src ? (
-            <video
+            <VideoCardPlayer
               src={src}
-              controls
-              playsInline
-              style={{ height: Math.max(140, rect.height - 16) }}
-              className="w-full rounded-lg bg-black object-contain"
+              name={att.name}
+              height={rect.height}
+              readOnly={readOnly}
+              showChrome={showChrome}
+              onDragHandlePointerDown={(e) => {
+                e.stopPropagation();
+                setPinned(true);
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore
+                }
+                onStartDrag(e, baseRect);
+              }}
+              onRename={onRename}
+              onDownload={onDownload}
+              onRemove={onRemove}
             />
           ) : (
-            <div className="py-6 text-center text-[11px] text-ink-muted">در حال بارگذاری ویدیو...</div>
+            <div className="rounded-2xl border border-border/70 bg-surface py-6 text-center text-[11px] text-ink-muted">
+              در حال بارگذاری ویدیو...
+            </div>
           )
         ) : isAudio ? (
           src ? (
-            <div className="flex items-center gap-1 rounded-xl border border-border/60 bg-surface/85 px-1 py-0.5 shadow-2xs">
-              {!readOnly && (
-                <button
-                  type="button"
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    setPinned(true);
-                    try {
-                      e.currentTarget.setPointerCapture(e.pointerId);
-                    } catch {
-                      // ignore
-                    }
-                    onStartDrag(e, baseRect);
-                  }}
-                  className="no-print flex h-10 w-7 shrink-0 touch-none cursor-grab items-center justify-center rounded-lg text-ink-muted hover:bg-muted hover:text-ink active:cursor-grabbing"
-                  title="نگه دارید و برای جابه‌جایی بکشید"
-                  aria-label="جابه‌جایی فایل صوتی"
-                >
-                  <GripVertical className="h-4 w-4" />
-                </button>
-              )}
-              <audio src={src} controls className="min-w-0 flex-1" />
-            </div>
+            <AudioCardPlayer
+              src={src}
+              name={att.name}
+              readOnly={readOnly}
+              showChrome={showChrome}
+              onDragHandlePointerDown={(e) => {
+                e.stopPropagation();
+                setPinned(true);
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore
+                }
+                onStartDrag(e, baseRect);
+              }}
+              onRename={onRename}
+              onDownload={onDownload}
+              onRemove={onRemove}
+            />
           ) : (
-            <div className="py-2 text-center text-[11px] text-ink-muted">در حال بارگذاری صدا...</div>
+            <div className="rounded-2xl border border-border/70 bg-surface py-3 text-center text-[11px] text-ink-muted">
+              در حال بارگذاری صدا...
+            </div>
           )
         ) : (
           <button
@@ -703,6 +735,7 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
   const [extraInkHeight, setExtraInkHeight] = useState(0);
   const [canvasClientW, setCanvasClientW] = useState(0);
   const [editingPageDate, setEditingPageDate] = useState(false);
+  const [previewAttachment, setPreviewAttachment] = useState<AttachmentRef | null>(null);
 
   useEffect(() => {
     const el = canvasRef.current;
@@ -937,6 +970,7 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
       canvasImages.reduce((m, c) => Math.max(m, c.zIndex), 0),
     );
 
+    const defaultPos = dropPoint ?? getVisibleCanvasPoint(zoom, 28, 72);
     for (const f of files) {
       const isImage = f.mimeType.startsWith('image/');
       const isVideo = f.mimeType.startsWith('video/');
@@ -949,8 +983,8 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
         name: f.name,
         mimeType: saved.mimeType,
         size: saved.size,
-        x: isImage ? undefined : dropPoint ? Math.max(16, dropPoint.x) : 36 + newRefs.length * 24,
-        y: isImage ? undefined : dropPoint ? Math.max(16, dropPoint.y) : 160 + newRefs.length * 28,
+        x: isImage ? undefined : Math.max(12, defaultPos.x + newRefs.length * 20),
+        y: isImage ? undefined : Math.max(16, defaultPos.y + newRefs.length * 24),
         width: isImage ? saved.width : isVideo ? 360 : isAudio ? 320 : 260,
         height: isImage ? saved.height : isVideo ? 250 : isAudio ? 112 : 76,
         zIndex: isImage ? undefined : maxZ,
@@ -965,8 +999,8 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
           hash: saved.hash,
           name: f.name,
           mimeType: saved.mimeType,
-          x: dropPoint ? Math.max(16, dropPoint.x) : 24 + newImgs.length * 24,
-          y: dropPoint ? Math.max(16, dropPoint.y) : 210 + newImgs.length * 24,
+          x: Math.max(12, defaultPos.x + newImgs.length * 20),
+          y: Math.max(16, defaultPos.y + newImgs.length * 24),
           width: w,
           height: Math.max(140, Math.min(380, h)),
           zIndex: maxZ,
@@ -1024,6 +1058,21 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
     const bytes = await getPlatform().fileSystem.readAsset(att.hash);
     if (!bytes) return;
     await getPlatform().dialogs.saveFile(att.name, bytes);
+  };
+
+  const renameAttachment = (hash: string, attId: string | undefined, nextName: string) => {
+    if (readOnly) return;
+    const trimmed = nextName.trim();
+    if (!trimmed) return;
+    updatePage(
+      page.id,
+      {
+        attachments: page.attachments.map((a) =>
+          (attId && a.id === attId) || a.hash === hash ? { ...a, name: trimmed } : a,
+        ),
+      },
+      true,
+    );
   };
 
   const removeAttachment = (hash: string) => {
@@ -1247,6 +1296,7 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
       {/* Freeform Canvas Area */}
       <div
         ref={canvasRef}
+        data-canvas-scroller="true"
         onCopy={() => {
           copyFromEditor(activeEditor);
         }}
@@ -1726,7 +1776,8 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
                     origH: r.height,
                   };
                 }}
-                onDownload={() => void downloadAttachment(att)}
+                onRename={(nextName) => renameAttachment(att.hash, att.id, nextName)}
+                onDownload={() => setPreviewAttachment(att)}
                 onRemove={() => removeAttachment(att.hash)}
               />
             );
@@ -2128,6 +2179,15 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
           />
         );
       })()}
+      {previewAttachment &&
+        createPortal(
+          <FilePreviewModal
+            att={previewAttachment}
+            onDownload={() => void downloadAttachment(previewAttachment)}
+            onClose={() => setPreviewAttachment(null)}
+          />,
+          document.body,
+        )}
     </div>
   );
 };

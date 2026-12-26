@@ -11,6 +11,15 @@ export interface BackupAssetBlob {
 export interface FullBackupBundle {
   schemaVersion: 1;
   exportedAt: string;
+  app?: 'nota';
+  counts?: {
+    notebooks: number;
+    sections: number;
+    pages: number;
+    meetings: number;
+    tasks: number;
+    assets: number;
+  };
   notebooks: Notebook[];
   sectionGroups: SectionGroup[];
   sections: Section[];
@@ -24,6 +33,15 @@ export function exportBackupJson(data: Omit<FullBackupBundle, 'schemaVersion' | 
   const bundle: FullBackupBundle = {
     schemaVersion: 1,
     exportedAt: new Date().toISOString(),
+    app: 'nota',
+    counts: {
+      notebooks: data.notebooks.length,
+      sections: data.sections.length,
+      pages: data.pages.length,
+      meetings: data.meetings?.length ?? 0,
+      tasks: data.tasks?.length ?? 0,
+      assets: data.assets?.length ?? 0,
+    },
     ...data,
   };
   return JSON.stringify(bundle, null, 2);
@@ -48,25 +66,46 @@ function sanitizeBackupPage(p: Page): Page {
 }
 
 export function parseBackupJson(raw: string): FullBackupBundle {
-  const parsed = JSON.parse(raw) as Partial<FullBackupBundle>;
+  const cleaned = raw.replace(/^\uFEFF/, '').replace(/\0+$/g, '').trim();
+  let parsed: Partial<FullBackupBundle>;
+  try {
+    parsed = JSON.parse(cleaned) as Partial<FullBackupBundle>;
+  } catch {
+    throw new Error('ساختار فایل پشتیبان JSON آسیب‌دیده یا نامعتبر است.');
+  }
   if (
     parsed.schemaVersion !== 1 ||
     !Array.isArray(parsed.notebooks) ||
     !Array.isArray(parsed.sections) ||
     !Array.isArray(parsed.pages)
   ) {
-    throw new Error('فایل پشتیبان نامعتبر است.');
+    throw new Error('این فایل متعلق به پشتیبان نوتا نیست یا نسخه آن پشتیبانی نمی‌شود.');
   }
+  const safeNotebooks = parsed.notebooks.filter((n) => n && typeof n.id === 'string');
+  const safeSections = parsed.sections.filter((s) => s && typeof s.id === 'string');
+  const safePages = parsed.pages.filter((p) => p && typeof p.id === 'string').map(sanitizeBackupPage);
+  const safeAssets = Array.isArray(parsed.assets)
+    ? parsed.assets.filter(
+        (a) => a && typeof a.hash === 'string' && typeof a.base64 === 'string' && a.base64.length > 0,
+      )
+    : [];
   return {
     schemaVersion: 1,
     exportedAt: parsed.exportedAt ?? new Date().toISOString(),
-    notebooks: parsed.notebooks,
-    sectionGroups: Array.isArray(parsed.sectionGroups) ? parsed.sectionGroups : [],
-    sections: parsed.sections,
-    pages: parsed.pages.map(sanitizeBackupPage),
-    meetings: Array.isArray(parsed.meetings) ? parsed.meetings : [],
-    tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
-    assets: Array.isArray(parsed.assets) ? parsed.assets : [],
+    app: 'nota',
+    notebooks: safeNotebooks,
+    sectionGroups: Array.isArray(parsed.sectionGroups)
+      ? parsed.sectionGroups.filter((g) => g && typeof g.id === 'string')
+      : [],
+    sections: safeSections,
+    pages: safePages,
+    meetings: Array.isArray(parsed.meetings)
+      ? parsed.meetings.filter((m) => m && typeof m.id === 'string')
+      : [],
+    tasks: Array.isArray(parsed.tasks)
+      ? parsed.tasks.filter((t) => t && typeof t.id === 'string')
+      : [],
+    assets: safeAssets,
   };
 }
 

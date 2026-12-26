@@ -390,16 +390,22 @@ export const PagesSidebar: React.FC<PagesSidebarProps> = ({ onOpenTemplatePicker
               <div
                 key={page.id}
                 draggable
-                onDragStart={() => setDragPageId(page.id)}
+                onDragStart={(e) => {
+                  setDragPageId(page.id);
+                  e.dataTransfer.setData('application/x-nota-page', page.id);
+                  e.dataTransfer.effectAllowed = 'move';
+                }}
                 onDragEnd={() => {
                   setDragPageId(null);
                   setDragOverPageId(null);
                 }}
                 onDragOver={(e) => {
                   e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
                   if (dragOverPageId !== page.id) setDragOverPageId(page.id);
                 }}
-                onDrop={() => {
+                onDrop={(e) => {
+                  e.preventDefault();
                   setDragOverPageId(null);
                   void handleDropPage(page.id);
                 }}
@@ -407,7 +413,7 @@ export const PagesSidebar: React.FC<PagesSidebarProps> = ({ onOpenTemplatePicker
                   e.preventDefault();
                   setCtxMenu({ pageId: page.id, x: e.clientX, y: e.clientY });
                 }}
-                className={`animate-list-enter group flex min-h-[44px] rounded-none items-center justify-between gap-1 px-2.5 text-xs transition-all duration-150 ${
+                className={`animate-list-enter group flex min-h-[44px] cursor-grab rounded-none items-center justify-between gap-1 px-2.5 text-xs transition-all duration-150 active:cursor-grabbing ${
                   isSubpage ? 'ms-4' : ''
                 } ${
                   isSelected

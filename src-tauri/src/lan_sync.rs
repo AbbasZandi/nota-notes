@@ -139,6 +139,10 @@ fn collect_files(root: &Path, current: &Path, out: &mut Vec<String>) {
         if path.is_dir() {
             collect_files(root, &path, out);
         } else if path.is_file() {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name.ends_with(".tmp") {
+                continue;
+            }
             if let Ok(rel) = path.strip_prefix(root) {
                 let norm = rel.to_string_lossy().replace('\\', "/");
                 out.push(norm);
@@ -152,6 +156,7 @@ fn write_response(stream: &mut TcpStream, status: &str, content_type: &str, body
         "HTTP/1.1 {status}\r\n\
          Content-Type: {content_type}\r\n\
          Content-Length: {}\r\n\
+         Cache-Control: no-store\r\n\
          Access-Control-Allow-Origin: *\r\n\
          Access-Control-Allow-Methods: GET, PUT, DELETE, OPTIONS\r\n\
          Access-Control-Allow-Headers: Content-Type, X-Yadnameh-Token\r\n\
@@ -163,7 +168,54 @@ fn write_response(stream: &mut TcpStream, status: &str, content_type: &str, body
     let _ = stream.flush();
 }
 
-fn handle_client(mut stream: TcpStream, sync_root: &Path, expected_token: &str) {
+fn atomic_write_file(full_path: &Path, body: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = full_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let fname = full_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("syncfile");
+    let unique_tmp_name = format!("{}.{}.tmp", fname, uuid::Uuid::new_v4().simple());
+    let tmp_path = full_path.with_file_name(unique_tmp_name);
+    let res = (|| -> std::io::Result<()> {
+        {
+            let mut file = fs::File::create(&tmp_path)?;
+            file.write_all(body)?;
+            file.sync_all()?;
+        }
+        // On Windows, fs::rename may fail if target is temporarily read-locked; retry briefly
+        let mut last_err = None;
+        for _ in 0..5 {
+            match fs::rename(&tmp_path, full_path) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    last_err = Some(e);
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        }
+        // Fallback: replace via remove + rename
+        if full_path.exists() {
+            let _ = fs::remove_file(full_path);
+        }
+        match fs::rename(&tmp_path, full_path) {
+            Ok(()) => Ok(()),
+            Err(e) => Err(last_err.unwrap_or(e)),
+        }
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    res
+}
+
+fn handle_client(
+    mut stream: TcpStream,
+    sync_root: &Path,
+    expected_token: &str,
+    io_lock: &Arc<Mutex<()>>,
+) {
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(15)));
     let mut buf = Vec::with_capacity(8192);
     let mut tmp = [0u8; 8192];
@@ -259,11 +311,15 @@ fn handle_client(mut stream: TcpStream, sync_root: &Path, expected_token: &str) 
             return;
         };
         let mut files = Vec::new();
-        if base.exists() {
-            collect_files(sync_root, &base, &mut files);
+        {
+            let _guard = io_lock.lock().unwrap_or_else(|e| e.into_inner());
+            if base.exists() {
+                collect_files(sync_root, &base, &mut files);
+            }
         }
+        files.sort();
         let json = serde_json::to_vec(&files).unwrap_or_else(|_| b"[]".to_vec());
-        write_response(&mut stream, "200 OK", "application/json", &json);
+        write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &json);
         return;
     }
 
@@ -274,28 +330,44 @@ fn handle_client(mut stream: TcpStream, sync_root: &Path, expected_token: &str) 
         };
         let full_path = sync_root.join(rel);
         match method.as_str() {
-            "GET" => match fs::read(&full_path) {
-                Ok(bytes) => write_response(&mut stream, "200 OK", "application/octet-stream", &bytes),
-                Err(_) => write_response(&mut stream, "404 Not Found", "text/plain", b"Not found"),
-            },
-            "PUT" => {
-                if let Some(parent) = full_path.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                let tmp_path = full_path.with_extension("tmp");
-                let write_res = fs::write(&tmp_path, body)
-                    .and_then(|_| fs::rename(&tmp_path, &full_path));
-                match write_res {
-                    Ok(_) => write_response(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#),
-                    Err(_) => {
-                        let _ = fs::remove_file(&tmp_path);
-                        write_response(&mut stream, "500 Internal Server Error", "text/plain", b"Write error");
+            "GET" => {
+                let read_res = {
+                    let _guard = io_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    fs::read(&full_path)
+                };
+                match read_res {
+                    Ok(bytes) => {
+                        let ctype = if full_path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .map(|e| e.eq_ignore_ascii_case("json"))
+                            .unwrap_or(false)
+                        {
+                            "application/json; charset=utf-8"
+                        } else {
+                            "application/octet-stream"
+                        };
+                        write_response(&mut stream, "200 OK", ctype, &bytes)
                     }
+                    Err(_) => write_response(&mut stream, "404 Not Found", "text/plain", b"Not found"),
+                }
+            }
+            "PUT" => {
+                let write_res = {
+                    let _guard = io_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    atomic_write_file(&full_path, body)
+                };
+                match write_res {
+                    Ok(_) => write_response(&mut stream, "200 OK", "application/json; charset=utf-8", br#"{"ok":true}"#),
+                    Err(_) => write_response(&mut stream, "500 Internal Server Error", "text/plain", b"Write error"),
                 }
             }
             "DELETE" => {
-                let _ = fs::remove_file(&full_path);
-                write_response(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
+                {
+                    let _guard = io_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = fs::remove_file(&full_path);
+                }
+                write_response(&mut stream, "200 OK", "application/json; charset=utf-8", br#"{"ok":true}"#);
             }
             _ => write_response(&mut stream, "405 Method Not Allowed", "text/plain", b"Method not allowed"),
         }
@@ -380,6 +452,7 @@ pub fn sync_host_start(
     let stop_flag = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&stop_flag);
     let thread_token = token.clone();
+    let io_lock = Arc::new(Mutex::new(()));
 
     std::thread::spawn(move || {
         while !thread_stop.load(Ordering::Relaxed) {
@@ -388,8 +461,9 @@ pub fn sync_host_start(
                     let _ = stream.set_nonblocking(false);
                     let root = sync_root.clone();
                     let tok = thread_token.clone();
+                    let lock = Arc::clone(&io_lock);
                     std::thread::spawn(move || {
-                        handle_client(stream, &root, &tok);
+                        handle_client(stream, &root, &tok, &lock);
                     });
                 }
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {

@@ -164,6 +164,38 @@ export function computeBackoffMs(attempts: number): number {
   return Math.min(300_000, 2000 * 2 ** Math.min(attempts, 8));
 }
 
+export function extractBalancedJsonPrefix(text: string): string | null {
+  const start = text.indexOf('{');
+  if (start === -1) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth++;
+    } else if (ch === '}') {
+      depth--;
+      if (depth === 0) {
+        return text.slice(start, i + 1);
+      }
+    }
+  }
+  return null;
+}
+
 export class SyncEngine {
   private provider: SyncProvider;
   private ctx: SyncContext;
@@ -181,17 +213,26 @@ export class SyncEngine {
     return new TextEncoder().encode(payload);
   }
 
-  private async decodeJson<T>(bytes: Uint8Array): Promise<T> {
+  private async decodeJson<T>(bytes: Uint8Array): Promise<{ value: T; recovered: boolean }> {
     const text = new TextDecoder().decode(bytes);
-    const trimmed = text.trim();
-    if (isEncryptedEnvelope(trimmed)) {
+    const cleaned = text.replace(/\0+$/g, '').trim();
+    if (isEncryptedEnvelope(cleaned)) {
       if (!this.ctx.e2eePassphrase) {
         throw new Error('داده‌ها رمزنگاری شده‌اند؛ لطفاً رمز عبور رمزنگاری را وارد کنید.');
       }
-      const plain = await decryptPayload(trimmed, this.ctx.e2eePassphrase);
-      return JSON.parse(plain) as T;
+      const plain = await decryptPayload(cleaned, this.ctx.e2eePassphrase);
+      return { value: JSON.parse(plain) as T, recovered: false };
     }
-    return JSON.parse(trimmed) as T;
+    try {
+      return { value: JSON.parse(cleaned) as T, recovered: false };
+    } catch (err) {
+      // Self-heal files with trailing garbage bytes left by an older non-atomic write
+      const prefix = extractBalancedJsonPrefix(cleaned);
+      if (prefix) {
+        return { value: JSON.parse(prefix) as T, recovered: true };
+      }
+      throw err;
+    }
   }
 
   async syncOnce(): Promise<SyncReport> {
@@ -229,6 +270,7 @@ export class SyncEngine {
         .map((e) => e.path.slice('assets/'.length)),
     );
     const remotePageIds = new Set<string>();
+    let manifestNeedsHeal = false;
 
     for (const entry of entries) {
       if (entry.deleted) continue;
@@ -236,15 +278,23 @@ export class SyncEngine {
       if (entry.path === 'manifest.json' || entry.path === 'manifest.enc') {
         const bytes = await this.provider.get(entry.path);
         if (bytes) {
-          const manifest = await this.decodeJson<SyncManifest>(bytes);
-          const currentLocal = this.ctx.getLocalState();
-          await this.ctx.applyRemote({
-            notebooks: mergeByUpdatedAt(currentLocal.notebooks, manifest.notebooks),
-            sectionGroups: mergeByUpdatedAt(currentLocal.sectionGroups, manifest.sectionGroups),
-            sections: mergeByUpdatedAt(currentLocal.sections, manifest.sections),
-            meetings: Array.isArray(manifest.meetings) ? manifest.meetings : undefined,
-            tasks: Array.isArray(manifest.tasks) ? manifest.tasks : undefined,
-          });
+          try {
+            const { value: manifest, recovered } = await this.decodeJson<SyncManifest>(bytes);
+            if (recovered) manifestNeedsHeal = true;
+            const currentLocal = this.ctx.getLocalState();
+            await this.ctx.applyRemote({
+              notebooks: mergeByUpdatedAt(currentLocal.notebooks, manifest.notebooks),
+              sectionGroups: mergeByUpdatedAt(currentLocal.sectionGroups, manifest.sectionGroups),
+              sections: mergeByUpdatedAt(currentLocal.sections, manifest.sections),
+              meetings: Array.isArray(manifest.meetings) ? manifest.meetings : undefined,
+              tasks: Array.isArray(manifest.tasks) ? manifest.tasks : undefined,
+            });
+          } catch (err) {
+            manifestNeedsHeal = true;
+            report.errors.push(
+              `فایل فهرست همگام‌سازی آسیب‌دیده بود و در حال بازسازی خودکار است: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         }
         continue;
       }
@@ -252,7 +302,19 @@ export class SyncEngine {
       if (entry.path.startsWith('pages/')) {
         const bytes = await this.provider.get(entry.path);
         if (!bytes) continue;
-        const remotePage = await this.decodeJson<Page>(bytes);
+        let remotePage: Page;
+        try {
+          const decoded = await this.decodeJson<Page>(bytes);
+          remotePage = decoded.value;
+          if (decoded.recovered) {
+            await this.provider.put(entry.path, await this.encodeJson(stripLocalBaseMeta(remotePage)));
+          }
+        } catch (err) {
+          report.errors.push(
+            `خطا در خواندن فایل صفحه (${entry.path}): ${err instanceof Error ? err.message : String(err)}`,
+          );
+          continue;
+        }
         remotePageIds.add(remotePage.id);
         const localPage = localPageMap.get(remotePage.id);
 
@@ -483,6 +545,7 @@ export class SyncEngine {
 
     if (
       manifestDirty ||
+      manifestNeedsHeal ||
       report.uploadedPages > 0 ||
       (freshLocal.tasks && freshLocal.tasks.length > 0) ||
       (!cursor && remoteIsEmpty)

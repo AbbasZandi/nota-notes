@@ -204,6 +204,11 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
     useEffect(() => {
       if (!showRuler || !svgRef.current) return;
       const cw = svgRef.current.clientWidth;
+      const scroller = svgRef.current.closest<HTMLElement>('[data-canvas-scroller="true"]');
+      const scale = Math.max(0.25, zoom / 100);
+      const visibleCenterY = scroller
+        ? Math.round((scroller.scrollTop + scroller.clientHeight * 0.42) / scale)
+        : 240;
       if (cw > 0) {
         const off = isRtl ? cw - RTL_INK_ANCHOR_WIDTH : 0;
         setRuler((r) => {
@@ -211,10 +216,10 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
           const half = fitWidth / 2 + 16;
           const visualX = r.x + off;
           const clampedVisualX = Math.max(half, Math.min(cw - half, visualX));
-          return { ...r, width: fitWidth, x: clampedVisualX - off };
+          return { ...r, width: fitWidth, x: clampedVisualX - off, y: Math.max(60, visibleCenterY) };
         });
       }
-    }, [showRuler, isRtl]);
+    }, [showRuler, isRtl, zoom]);
 
     useEffect(() => {
       setSelectedIds(new Set());
@@ -491,20 +496,17 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
         return false;
       }
       if (e.pointerType === 'touch') {
-        // Always reject wide palm/wrist contact patches (>38px contact geometry or >22px touch radius)
-        if (e.width > 38 || e.height > 38) return true;
-        // When palmRejection ("قلم" mode) is enabled AND a hardware stylus has been detected on this device,
-        // strictly dedicate single-touch to non-drawing (only stylus draws; fingers pan/pinch)!
+        // Never allow simultaneous touch input while a hardware stylus is physically touching down
+        if (activePenPointerId.current !== null) return true;
+        // Reject only clearly oversized wrist/palm contacts (>120px) when in finger-drawing mode;
+        // normal fingertips on high-DPI Android phones often report 40-65px!
+        const palmLimit = palmRejection ? 42 : 120;
+        if (e.width > palmLimit || e.height > palmLimit) return true;
+
         if (palmRejection) {
+          // Strict stylus-only mode: once a stylus is detected (or recently used), fingers scroll instead of drawing
           if (hasEverSeenPenRef.current) return true;
-          if (activePenPointerId.current !== null) return true;
           if (lastPenActivityAtRef.current > 0 && Date.now() - lastPenActivityAtRef.current < 8000) {
-            return true;
-          }
-        } else {
-          // Even when palmRejection toggle is off, never let palm draw simultaneously while pen is touching
-          if (activePenPointerId.current !== null) return true;
-          if (lastPenActivityAtRef.current > 0 && Date.now() - lastPenActivityAtRef.current < 1500) {
             return true;
           }
         }
@@ -545,8 +547,13 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
           cancelInFlightTouchDraft();
           return;
         }
-        // Single-finger scroll in pen-only mode when stylus is present on device
-        if (palmRejection && hasEverSeenPenRef.current) {
+        // Single-finger smooth scroll when "قلم" (palmRejection) mode is ON!
+        if (palmRejection) {
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
           twoFingerScroll.current.lastMidX = e.clientX;
           twoFingerScroll.current.lastMidY = e.clientY;
           return;
@@ -620,10 +627,9 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
           cancelInFlightTouchDraft();
           return;
         }
-        // Smooth single-finger pan when stylus device is active and palmRejection is ON!
+        // Smooth single-finger pan when "قلم" (palmRejection) mode is ON and pen is not down!
         if (
           palmRejection &&
-          hasEverSeenPenRef.current &&
           activePenPointerId.current === null &&
           twoFingerScroll.current.lastMidX !== null &&
           twoFingerScroll.current.lastMidY !== null
@@ -637,7 +643,7 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
           return;
         }
       }
-      if (e.pointerType === 'touch' && (e.width > 38 || e.height > 38)) {
+      if (e.pointerType === 'touch' && (e.width > (palmRejection ? 42 : 120) || e.height > (palmRejection ? 42 : 120))) {
         // Mid-stroke palm spread detection: cancel accidental palm smear!
         if (activeTouchStrokePointerId.current === e.pointerId) {
           cancelInFlightTouchDraft();

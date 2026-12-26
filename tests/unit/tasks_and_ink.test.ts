@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useTaskStore } from '@store/useTaskStore';
 import { RTL_INK_ANCHOR_WIDTH } from '@ui/editor/InkCanvas';
+import { extractBalancedJsonPrefix } from '@core/sync/SyncEngine';
+import { exportBackupJson, parseBackupJson } from '@core/export/exportImport';
 
 describe('useTaskStore advanced tasks workflow', () => {
   beforeEach(() => {
@@ -80,5 +82,33 @@ describe('RTL ink coordinate anchor invariant', () => {
 
     expect(distanceFromRightWhenReopened).toBe(distanceFromRightEdge);
     expect(renderedLeftWhenReopened).toBeLessThan(expandedSidebarStageWidth);
+  });
+});
+
+describe('Sync JSON self-healing & Backup integrity', () => {
+  it('recovers valid JSON prefix when trailing garbage bytes exist from concurrent write', () => {
+    const valid = JSON.stringify({ schemaVersion: 1, notebooks: [{ id: 'n1', title: 'دفترچه' }] });
+    const corrupted = `${valid}}}trailing-garbage-at-end`;
+    const recovered = extractBalancedJsonPrefix(corrupted);
+    expect(recovered).toBe(valid);
+    expect(JSON.parse(recovered!)).toEqual({ schemaVersion: 1, notebooks: [{ id: 'n1', title: 'دفترچه' }] });
+  });
+
+  it('exports counts metadata and safely restores backups with BOM or trailing nulls', () => {
+    const raw = exportBackupJson({
+      notebooks: [],
+      sectionGroups: [],
+      sections: [],
+      pages: [],
+      meetings: [],
+      tasks: [],
+      assets: [],
+    });
+    const parsed = parseBackupJson(`\uFEFF${raw}\0\0`);
+    expect(parsed.schemaVersion).toBe(1);
+    expect(parsed.app).toBe('nota');
+    expect(parsed.notebooks).toEqual([]);
+    expect(parsed.pages).toEqual([]);
+    expect(() => parseBackupJson('not-json')).toThrow();
   });
 });

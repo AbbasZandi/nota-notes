@@ -107,10 +107,11 @@ export async function checkForAppUpdate(repoInput?: string): Promise<UpdateCheck
     .replace(/^https?:\/\/github\.com\//i, '')
     .replace(/\/+$/, '');
 
+  const fallbackVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.4';
   const currentVersion = (
     await (isTauriRuntime()
-      ? getPlatform().windowControls.getVersion().catch(() => '0.1.0')
-      : Promise.resolve('0.1.0'))
+      ? getPlatform().windowControls.getVersion().catch(() => fallbackVersion)
+      : Promise.resolve(fallbackVersion))
   ).replace(/^v/i, '');
 
   if (!repo || !repo.includes('/')) {
