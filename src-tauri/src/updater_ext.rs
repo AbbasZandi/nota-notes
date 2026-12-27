@@ -75,29 +75,45 @@ pub async fn download_and_install_windows_update(
             return Err("فایل به‌روزرسانی ناقص دانلود شد.".to_string());
         }
 
-        // Launch NSIS / MSI silent installer and relaunch Nota
-        if dest_clone.to_lowercase().ends_with(".msi") {
-            std::process::Command::new("msiexec")
-                .args(["/i", &dest_clone, "/passive"])
-                .spawn()
-                .map_err(|e| format!("خطا در اجرای نصاب MSI: {e}"))?;
+        // Launch installer cleanly after current process releases nota.exe file lock (supports in-place upgrade without uninstall!)
+        let escaped_dest = dest_clone.replace('\'', "''");
+        let current_pid = std::process::id();
+        let launch_cmd = if dest_clone.to_lowercase().ends_with(".msi") {
+            format!(
+                "Wait-Process -Id {current_pid} -Timeout 10 -ErrorAction SilentlyContinue; \
+                 Start-Sleep -Milliseconds 400; \
+                 Start-Process msiexec -ArgumentList '/i','\"{escaped_dest}\"','/passive'"
+            )
         } else {
-            // Tauri NSIS installer supports /S (silent) or /P (passive progress bar) and auto-closes/restarts
-            std::process::Command::new(&dest_clone)
-                .args(["/P", "/R"])
-                .spawn()
-                .map_err(|e| format!("خطا در اجرای نصاب به‌روزرسانی: {e}"))?;
-        }
+            format!(
+                "Wait-Process -Id {current_pid} -Timeout 10 -ErrorAction SilentlyContinue; \
+                 Start-Sleep -Milliseconds 400; \
+                 Start-Process -FilePath '{escaped_dest}' -ArgumentList '/P','/R'"
+            )
+        };
+
+        std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &launch_cmd,
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("خطا در اجرای نصاب به‌روزرسانی: {e}"))?;
 
         Ok(())
     })
     .await
     .map_err(|e| format!("خطای داخلی به‌روزرسانی: {e}"))??;
 
-    // Exit current instance cleanly after a short delay so installer can overwrite nota.exe
+    // Exit current instance cleanly after a short delay so Wait-Process triggers the installer immediately
     let app_clone = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(650));
+        std::thread::sleep(std::time::Duration::from_millis(350));
         if let Some(win) = app_clone.get_webview_window("main") {
             let _ = win.destroy();
         }

@@ -64,6 +64,11 @@ jobs:
       - run: npm ci
       - run: npx tauri android build --apk --target aarch64
       - name: Sign Android APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           SDK_DIR="$ANDROID_HOME"
           APKSIGNER="$SDK_DIR/build-tools/36.0.0/apksigner"
@@ -71,8 +76,24 @@ jobs:
           UNSIGNED="$OUT_DIR/app-universal-release-unsigned.apk"
           SIGNED="$OUT_DIR/nota-${GITHUB_REF_NAME#v}-android-signed.apk"
           KEYSTORE="/tmp/nota-release.keystore"
-          keytool -genkeypair -v -keystore "$KEYSTORE" -storepass android -keypass android -alias nota -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Nota, OU=Mobile, O=Nota, L=Tehran, S=Tehran, C=IR"
-          "$APKSIGNER" sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android --out "$SIGNED" "$UNSIGNED"
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "Signing APK with permanent repository keystore..."
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
+            KS_PASS="${ANDROID_KEYSTORE_PASSWORD:-android}"
+            KEY_PASS="${ANDROID_KEY_PASSWORD:-$KS_PASS}"
+            ALIAS="${ANDROID_KEY_ALIAS:-nota}"
+            "$APKSIGNER" sign \
+              --ks "$KEYSTORE" \
+              --ks-key-alias "$ALIAS" \
+              --ks-pass "pass:$KS_PASS" \
+              --key-pass "pass:$KEY_PASS" \
+              --out "$SIGNED" "$UNSIGNED"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret is not set! Using a temporary keystore — in-place Android upgrades will require uninstall until permanent keystore secrets are added."
+            keytool -genkeypair -v -keystore "$KEYSTORE" -storepass android -keypass android -alias nota -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Nota, OU=Mobile, O=Nota, L=Tehran, S=Tehran, C=IR"
+            "$APKSIGNER" sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android --out "$SIGNED" "$UNSIGNED"
+          fi
           rm -f "$KEYSTORE"
           ls -lh "$SIGNED"
       - uses: softprops/action-gh-release@v2
