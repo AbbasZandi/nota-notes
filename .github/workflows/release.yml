@@ -79,15 +79,18 @@ jobs:
 
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
             echo "Signing APK with permanent repository keystore..."
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
-            KS_PASS="${ANDROID_KEYSTORE_PASSWORD:-android}"
-            KEY_PASS="${ANDROID_KEY_PASSWORD:-$KS_PASS}"
-            ALIAS="${ANDROID_KEY_ALIAS:-nota}"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE"
+            echo "Decoded keystore size: $(wc -c < "$KEYSTORE") bytes"
+            KS_PASS="$(printf '%s' "${ANDROID_KEYSTORE_PASSWORD:-}" | tr -d '\r\n' | sed 's/^PASSWORD=//; s/^[[:space:]]*//; s/[[:space:]]*$//')"
+            KEY_PASS="$(printf '%s' "${ANDROID_KEY_PASSWORD:-$KS_PASS}" | tr -d '\r\n' | sed 's/^PASSWORD=//; s/^[[:space:]]*//; s/[[:space:]]*$//')"
+            ALIAS="$(printf '%s' "${ANDROID_KEY_ALIAS:-nota}" | tr -d '\r\n' | sed 's/^ALIAS=//; s/^[[:space:]]*//; s/[[:space:]]*$//')"
+            export KS_PASS KEY_PASS
+            echo "Using key alias: $ALIAS"
             "$APKSIGNER" sign \
               --ks "$KEYSTORE" \
               --ks-key-alias "$ALIAS" \
-              --ks-pass "pass:$KS_PASS" \
-              --key-pass "pass:$KEY_PASS" \
+              --ks-pass env:KS_PASS \
+              --key-pass env:KEY_PASS \
               --out "$SIGNED" "$UNSIGNED"
           else
             echo "::warning::ANDROID_KEYSTORE_BASE64 secret is not set! Using a temporary keystore — in-place Android upgrades will require uninstall until permanent keystore secrets are added."
