@@ -7,6 +7,7 @@ import { HostSyncProvider } from '@core/sync/HostSyncProvider';
 import { DropboxProvider, OneDriveProvider, type SyncProvider } from '@core/sync/SyncProvider';
 import { getPlatform } from '@platform/index';
 import { useCalendarStore } from './useCalendarStore';
+import { useHandwritingStore } from './useHandwritingStore';
 import { useNotebookStore } from './useNotebookStore';
 import { useTaskStore } from './useTaskStore';
 
@@ -340,6 +341,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
     await getPlatform().storage.setMeta('syncProvider', 'none');
     await getPlatform().storage.setMeta('syncHostUrl', '');
     await getPlatform().storage.setMeta('syncCursor', '');
+    await getPlatform().storage.setMeta('syncRemoteEtags', '');
     set({
       providerKind: 'none',
       hostUrl: '',
@@ -413,13 +415,15 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
           const s = useNotebookStore.getState();
           const cal = useCalendarStore.getState();
           const tsk = useTaskStore.getState();
+          const hw = useHandwritingStore.getState();
           return {
             notebooks: s.notebooks,
             sectionGroups: s.sectionGroups,
             sections: s.sections,
             pages: s.pages,
             meetings: cal.meetings,
-            tasks: tsk.tasks,
+            tasks: tsk.allTasks,
+            inkSamples: hw.samples,
           };
         },
         applyRemote: async (data) => {
@@ -429,6 +433,9 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
           }
           if (data.tasks && data.tasks.length > 0) {
             useTaskStore.getState().mergeTasks(data.tasks);
+          }
+          if (data.inkSamples && data.inkSamples.length > 0) {
+            await useHandwritingStore.getState().mergeSamples(data.inkSamples);
           }
         },
         markPagesSynced: async (synced) => {
@@ -443,6 +450,17 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
         deleteOutbox: (id) => getPlatform().storage.deleteItem('outbox', id),
         getCursor: () => getPlatform().storage.getMeta('syncCursor'),
         setCursor: (c) => getPlatform().storage.setMeta('syncCursor', c ?? ''),
+        getRemoteEtags: async () => {
+          const raw = await getPlatform().storage.getMeta('syncRemoteEtags');
+          if (!raw) return {};
+          try {
+            return JSON.parse(raw) as Record<string, string>;
+          } catch {
+            return {};
+          }
+        },
+        setRemoteEtags: (etags) =>
+          getPlatform().storage.setMeta('syncRemoteEtags', JSON.stringify(etags)),
       });
 
       return engine.syncOnce();

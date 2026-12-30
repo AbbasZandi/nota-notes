@@ -11,6 +11,8 @@ interface HandwritingStoreState {
   learnBatch: (items: Array<{ label: string; strokes: InkStroke[] }>) => Promise<number>;
   deleteSample: (id: string) => Promise<void>;
   clearAllSamples: () => Promise<void>;
+  mergeSamples: (incoming: LearnedInkSample[]) => Promise<void>;
+  replaceAllSamples: (incoming: LearnedInkSample[]) => Promise<void>;
 }
 
 const COLLECTION = 'inkSamples';
@@ -66,5 +68,30 @@ export const useHandwritingStore = create<HandwritingStoreState>((set, get) => (
       await storage.deleteItem(COLLECTION, s.id);
     }
     set({ samples: [] });
+  },
+
+  mergeSamples: async (incoming) => {
+    if (!Array.isArray(incoming) || incoming.length === 0) return;
+    const storage = getPlatform().storage;
+    const map = new Map(get().samples.map((s) => [s.id, s]));
+    for (const item of incoming) {
+      if (!item || typeof item.id !== 'string') continue;
+      if (!map.has(item.id)) {
+        map.set(item.id, item);
+        await storage.upsertItem(COLLECTION, item);
+      }
+    }
+    const merged = Array.from(map.values()).sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt),
+    );
+    set({ samples: merged, loaded: true });
+  },
+
+  replaceAllSamples: async (incoming) => {
+    const clean = incoming
+      .filter((s) => s && typeof s.id === 'string')
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    await getPlatform().storage.replaceCollection(COLLECTION, clean);
+    set({ samples: clean, loaded: true });
   },
 }));

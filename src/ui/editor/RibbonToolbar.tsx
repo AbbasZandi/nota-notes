@@ -995,7 +995,7 @@ export const RibbonToolbar: React.FC<RibbonToolbarProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => onChangeZoom(Math.min(200, zoom + 10))}
+            onClick={() => onChangeZoom(Math.min(250, zoom + 10))}
             className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-muted"
             title="بزرگ‌نمایی"
           >

@@ -103,7 +103,9 @@ export const OneNoteShell: React.FC<OneNoteShellProps> = ({
 
   const [navWidth, setNavWidth] = useState(370);
   const [isResizing, setIsResizing] = useState(false);
-  const [showNavPane, setShowNavPane] = useState(true);
+  const [showNavPane, setShowNavPane] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
+  );
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
   const [nbDropdownOpen, setNbDropdownOpen] = useState(false);
@@ -663,8 +665,10 @@ export const OneNoteShell: React.FC<OneNoteShellProps> = ({
               >
                 <ListTodo className="h-5 w-5 text-indigo-600" />
                 {pendingTasksCount > 0 && (
-                  <span className="pointer-events-none absolute -top-0.5 -end-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 text-[9px] font-bold text-white shadow-xs">
-                    {formatDigits(pendingTasksCount > 99 ? '99+' : pendingTasksCount, digitMode)}
+                  <span className="pointer-events-none absolute -top-0.5 -end-0.5 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-indigo-600 px-1 text-[10px] font-bold leading-none tabular-nums text-white shadow-xs">
+                    <span className="translate-y-[0.5px]">
+                      {formatDigits(pendingTasksCount > 99 ? '99+' : pendingTasksCount, digitMode)}
+                    </span>
                   </span>
                 )}
               </button>
@@ -898,8 +902,10 @@ export const OneNoteShell: React.FC<OneNoteShellProps> = ({
             <div className="relative">
               <ListTodo className="h-5 w-5 text-indigo-600" />
               {pendingTasksCount > 0 && (
-                <span className="pointer-events-none absolute -top-1 -end-2 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-indigo-600 px-1 text-[8px] font-bold text-white">
-                  {formatDigits(pendingTasksCount > 99 ? '99+' : pendingTasksCount, digitMode)}
+                <span className="pointer-events-none absolute -top-1 -end-2 inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-indigo-600 px-1 text-[9px] font-bold leading-none tabular-nums text-white">
+                  <span className="translate-y-[0.5px]">
+                    {formatDigits(pendingTasksCount > 99 ? '99+' : pendingTasksCount, digitMode)}
+                  </span>
                 </span>
               )}
             </div>

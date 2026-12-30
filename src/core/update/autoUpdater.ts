@@ -1,4 +1,4 @@
-import { getPlatform, isTauriRuntime } from '@platform/index';
+import { getPlatform, isAndroidUserAgent, isDesktopTauri, isTauriRuntime } from '@platform/index';
 
 export const DEFAULT_GITHUB_REPO = 'AbbasZandi/nota-notes';
 
@@ -65,7 +65,7 @@ export function setAutoCheckUpdates(enabled: boolean): void {
 }
 
 export function isAndroidClient(): boolean {
-  return typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent);
+  return isAndroidUserAgent();
 }
 
 export function compareVersions(a: string, b: string): number {
@@ -107,7 +107,7 @@ export async function checkForAppUpdate(repoInput?: string): Promise<UpdateCheck
     .replace(/^https?:\/\/github\.com\//i, '')
     .replace(/\/+$/, '');
 
-  const fallbackVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.4';
+  const fallbackVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.9';
   const currentVersion = (
     await (isTauriRuntime()
       ? getPlatform().windowControls.getVersion().catch(() => fallbackVersion)
@@ -192,6 +192,9 @@ export async function downloadAndInstallAppUpdate(update: UpdateCheckResult): Pr
   const targetUrl = update.assetUrl ?? update.releaseUrl;
   if (!targetUrl) return;
 
+  // Flush SQLite WAL before handing off to OS installer so zero data is ever lost
+  await getPlatform().storage.checkpoint?.().catch(() => {});
+
   // Android native APK download + PackageInstaller via MainActivity bridge
   if (
     isAndroidClient() &&
@@ -203,8 +206,8 @@ export async function downloadAndInstallAppUpdate(update: UpdateCheckResult): Pr
     return;
   }
 
-  // Windows Desktop native background download + NSIS/MSI installer launch via Tauri Rust command
-  if (isTauriRuntime() && !isAndroidClient() && update.isDirectBinary) {
+  // Windows Desktop native background download + NSIS installer launch via Tauri Rust command
+  if (isDesktopTauri() && update.isDirectBinary) {
     const { invoke } = await import('@tauri-apps/api/core');
     await invoke('download_and_install_windows_update', {
       url: targetUrl,

@@ -18,6 +18,7 @@ interface CalendarState {
   updateMeeting: (id: string, patch: Partial<CalendarMeeting>) => Promise<void>;
   deleteMeeting: (id: string) => Promise<void>;
   mergeMeetings: (incoming: CalendarMeeting[]) => Promise<void>;
+  replaceAllMeetings: (incoming: CalendarMeeting[]) => Promise<void>;
 }
 
 export const useCalendarStore = create<CalendarState>((set, get) => ({
@@ -91,5 +92,13 @@ export const useCalendarStore = create<CalendarState>((set, get) => ({
       a.startIso.localeCompare(b.startIso),
     );
     set({ meetings: merged });
+  },
+
+  replaceAllMeetings: async (incoming) => {
+    const clean = incoming
+      .filter((m) => m && typeof m.id === 'string')
+      .sort((a, b) => a.startIso.localeCompare(b.startIso));
+    await getPlatform().storage.replaceCollection('meetings', clean);
+    set({ meetings: clean, loaded: true });
   },
 }));

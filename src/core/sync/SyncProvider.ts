@@ -2,6 +2,7 @@ export interface RemoteEntry {
   path: string;
   deleted: boolean;
   modifiedAt?: string;
+  etag?: string;
 }
 
 export interface DeltaResult {

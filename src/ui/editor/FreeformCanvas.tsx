@@ -1219,6 +1219,96 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
     [dynamicCanvasMinHeight],
   );
   const isRtlLayout = locale === 'fa';
+  const zoomLatestRef = useRef({ zoom, onChangeZoom, dynamicCanvasMinHeight, isRtlLayout });
+  zoomLatestRef.current = { zoom, onChangeZoom, dynamicCanvasMinHeight, isRtlLayout };
+
+  // Native non-passive touch listeners for silky 60fps focal-point 2-finger pinch-zoom + pan on Android WebView
+  useEffect(() => {
+    const scroller = canvasRef.current;
+    if (!scroller) return;
+
+    const onTouchStart = (e: TouchEvent) => {
+      const { zoom: curZoom, onChangeZoom: setZ } = zoomLatestRef.current;
+      if (e.touches.length >= 2) {
+        // Cancel any single-finger drag in progress when a 2nd finger lands
+        dragState.current = null;
+        setLiveRect(null);
+      }
+      if (e.touches.length !== 2 || !setZ) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-canvas-image="true"]') || target?.closest('[data-ruler="true"]')) {
+        return;
+      }
+      const t1 = e.touches[0]!;
+      const t2 = e.touches[1]!;
+      canvasPinchRef.current = {
+        startDist: Math.max(12, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY)),
+        startZoom: curZoom,
+        liveZoom: curZoom,
+        lastMidX: (t1.clientX + t2.clientX) / 2,
+        lastMidY: (t1.clientY + t2.clientY) / 2,
+      };
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      const st = canvasPinchRef.current;
+      const { onChangeZoom: setZ, dynamicCanvasMinHeight: minH } = zoomLatestRef.current;
+      if (!st || e.touches.length !== 2 || !setZ) return;
+      if (e.cancelable) e.preventDefault();
+
+      const t1 = e.touches[0]!;
+      const t2 = e.touches[1]!;
+      const dist = Math.max(12, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY));
+      const midX = (t1.clientX + t2.clientX) / 2;
+      const midY = (t1.clientY + t2.clientY) / 2;
+      const prevZoom = st.liveZoom;
+      const liveZ = Math.max(50, Math.min(250, st.startZoom * (dist / st.startDist)));
+      st.liveZoom = liveZ;
+
+      const stageEl = stageRef.current;
+      if (stageEl) {
+        stageEl.style.transform = Math.abs(liveZ - 100) < 0.5 ? '' : `scale(${liveZ / 100})`;
+      }
+      const wrapEl = zoomWrapperRef.current;
+      if (wrapEl) {
+        wrapEl.style.minHeight = `${Math.round(minH * (liveZ / 100))}px`;
+      }
+
+      // Focal-point scroll compensation so canvas zooms smoothly toward the midpoint of the user's fingers
+      const rect = scroller.getBoundingClientRect();
+      const focalY = midY - rect.top;
+      const scaleRatio = liveZ / Math.max(1, prevZoom);
+      const nextScrollTop = (scroller.scrollTop + focalY) * scaleRatio - focalY + (st.lastMidY - midY);
+      scroller.scrollTop = Math.max(0, nextScrollTop);
+      scroller.scrollLeft += st.lastMidX - midX;
+
+      st.lastMidX = midX;
+      st.lastMidY = midY;
+    };
+
+    const finishPinch = () => {
+      const st = canvasPinchRef.current;
+      canvasPinchRef.current = null;
+      const { zoom: curZoom, onChangeZoom: setZ } = zoomLatestRef.current;
+      if (st && setZ) {
+        const committed = Math.round(st.liveZoom);
+        if (committed !== curZoom) {
+          setZ(committed);
+        }
+      }
+    };
+
+    scroller.addEventListener('touchstart', onTouchStart, { passive: true });
+    scroller.addEventListener('touchmove', onTouchMove, { passive: false });
+    scroller.addEventListener('touchend', finishPinch, { passive: true });
+    scroller.addEventListener('touchcancel', finishPinch, { passive: true });
+    return () => {
+      scroller.removeEventListener('touchstart', onTouchStart);
+      scroller.removeEventListener('touchmove', onTouchMove);
+      scroller.removeEventListener('touchend', finishPinch);
+      scroller.removeEventListener('touchcancel', finishPinch);
+    };
+  }, []);
 
   return (
     <div
@@ -1324,70 +1414,6 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
           if (e.ctrlKey && onChangeZoom) {
             e.preventDefault();
             onChangeZoom(Math.max(50, Math.min(250, zoom + (e.deltaY < 0 ? 10 : -10))));
-          }
-        }}
-        onTouchStart={(e) => {
-          if (e.touches.length !== 2 || !onChangeZoom) return;
-          const target = e.target as HTMLElement | null;
-          // Let image/ruler handle their own independent 2-finger gestures
-          if (target?.closest('[data-canvas-image="true"]') || target?.closest('[data-ruler="true"]')) {
-            return;
-          }
-          const t1 = e.touches[0]!;
-          const t2 = e.touches[1]!;
-          canvasPinchRef.current = {
-            startDist: Math.max(12, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY)),
-            startZoom: zoom,
-            liveZoom: zoom,
-            lastMidX: (t1.clientX + t2.clientX) / 2,
-            lastMidY: (t1.clientY + t2.clientY) / 2,
-          };
-        }}
-        onTouchMove={(e) => {
-          const st = canvasPinchRef.current;
-          if (!st || e.touches.length !== 2 || !onChangeZoom) return;
-          if (e.cancelable) e.preventDefault();
-          const t1 = e.touches[0]!;
-          const t2 = e.touches[1]!;
-          const dist = Math.max(12, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY));
-          const midX = (t1.clientX + t2.clientX) / 2;
-          const midY = (t1.clientY + t2.clientY) / 2;
-          const ratio = dist / st.startDist;
-          const liveZ = Math.max(50, Math.min(250, st.startZoom * ratio));
-          st.liveZoom = liveZ;
-
-          // Zero-lag 60fps direct GPU transform on stageRef during pinch (commit React zoom on touchEnd!)
-          const stageEl = stageRef.current;
-          if (stageEl) {
-            stageEl.style.transform = Math.abs(liveZ - 100) < 0.5 ? '' : `scale(${liveZ / 100})`;
-          }
-          const wrapEl = zoomWrapperRef.current;
-          if (wrapEl) {
-            wrapEl.style.minHeight = `${Math.round(dynamicCanvasMinHeight * (liveZ / 100))}px`;
-          }
-
-          const scroller = canvasRef.current;
-          if (scroller) {
-            scroller.scrollBy(st.lastMidX - midX, st.lastMidY - midY);
-          }
-          st.lastMidX = midX;
-          st.lastMidY = midY;
-        }}
-        onTouchEnd={() => {
-          const st = canvasPinchRef.current;
-          canvasPinchRef.current = null;
-          if (st && onChangeZoom) {
-            const committed = Math.round(st.liveZoom);
-            if (committed !== zoom) {
-              onChangeZoom(committed);
-            }
-          }
-        }}
-        onTouchCancel={() => {
-          const st = canvasPinchRef.current;
-          canvasPinchRef.current = null;
-          if (st && onChangeZoom) {
-            onChangeZoom(Math.round(st.liveZoom));
           }
         }}
         onContextMenu={(e) => {
@@ -1824,7 +1850,7 @@ export const FreeformCanvas: React.FC<FreeformCanvasProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => onChangeZoom(Math.min(200, zoom + 10))}
+            onClick={() => onChangeZoom(Math.min(250, zoom + 10))}
             className="flex h-6 w-6 items-center justify-center rounded-full hover:bg-muted"
             title="بزرگ‌نمایی"
           >

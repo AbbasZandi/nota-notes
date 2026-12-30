@@ -3,6 +3,7 @@ import {
   createId,
   nowIso,
   type CalendarMeeting,
+  type LearnedInkSample,
   type Notebook,
   type NoteContainer,
   type Page,
@@ -21,6 +22,7 @@ export interface SyncManifest {
   sections: Section[];
   meetings?: CalendarMeeting[];
   tasks?: TaskItem[];
+  inkSamples?: LearnedInkSample[];
 }
 
 export interface SyncContext {
@@ -33,6 +35,7 @@ export interface SyncContext {
     pages: Page[];
     meetings?: CalendarMeeting[];
     tasks?: TaskItem[];
+    inkSamples?: LearnedInkSample[];
   };
   applyRemote: (data: {
     notebooks?: Notebook[];
@@ -41,6 +44,7 @@ export interface SyncContext {
     pages?: Page[];
     meetings?: CalendarMeeting[];
     tasks?: TaskItem[];
+    inkSamples?: LearnedInkSample[];
   }) => Promise<void>;
   markPagesSynced?: (
     synced: Array<{ id: string; revision: number; deviceId: string }>,
@@ -52,6 +56,8 @@ export interface SyncContext {
   deleteOutbox: (id: string) => Promise<void>;
   getCursor: () => Promise<string | null>;
   setCursor: (cursor: string | null) => Promise<void>;
+  getRemoteEtags?: () => Promise<Record<string, string>>;
+  setRemoteEtags?: (etags: Record<string, string>) => Promise<void>;
 }
 
 export interface SyncReport {
@@ -260,6 +266,8 @@ export class SyncEngine {
 
     const local = this.ctx.getLocalState();
     const localPageMap = new Map(local.pages.map((p) => [p.id, p]));
+    const prevEtags: Record<string, string> = (await this.ctx.getRemoteEtags?.()) ?? {};
+    const nextEtags: Record<string, string> = { ...prevEtags };
     const updatedRemotePages: Page[] = [];
     const remotePageEntries = entries.filter(
       (e) => !e.deleted && e.path.startsWith('pages/'),
@@ -276,6 +284,9 @@ export class SyncEngine {
       if (entry.deleted) continue;
 
       if (entry.path === 'manifest.json' || entry.path === 'manifest.enc') {
+        if (entry.etag && prevEtags[entry.path] === entry.etag) {
+          continue;
+        }
         const bytes = await this.provider.get(entry.path);
         if (bytes) {
           try {
@@ -288,7 +299,9 @@ export class SyncEngine {
               sections: mergeByUpdatedAt(currentLocal.sections, manifest.sections),
               meetings: Array.isArray(manifest.meetings) ? manifest.meetings : undefined,
               tasks: Array.isArray(manifest.tasks) ? manifest.tasks : undefined,
+              inkSamples: Array.isArray(manifest.inkSamples) ? manifest.inkSamples : undefined,
             });
+            if (entry.etag) nextEtags[entry.path] = entry.etag;
           } catch (err) {
             manifestNeedsHeal = true;
             report.errors.push(
@@ -300,6 +313,17 @@ export class SyncEngine {
       }
 
       if (entry.path.startsWith('pages/')) {
+        const inferredId = entry.path
+          .slice('pages/'.length)
+          .replace(/\.(json|enc)$/i, '');
+        if (
+          entry.etag &&
+          prevEtags[entry.path] === entry.etag &&
+          localPageMap.has(inferredId)
+        ) {
+          remotePageIds.add(inferredId);
+          continue;
+        }
         const bytes = await this.provider.get(entry.path);
         if (!bytes) continue;
         let remotePage: Page;
@@ -315,6 +339,7 @@ export class SyncEngine {
           );
           continue;
         }
+        if (entry.etag) nextEtags[entry.path] = entry.etag;
         remotePageIds.add(remotePage.id);
         const localPage = localPageMap.get(remotePage.id);
 
@@ -543,11 +568,21 @@ export class SyncEngine {
       await this.ctx.markPagesSynced(newlySyncedBases);
     }
 
+    const manifestSignature = JSON.stringify({
+      nb: freshLocal.notebooks.map((n) => `${n.id}:${n.updatedAt}:${n.deleted ? 1 : 0}`),
+      sg: freshLocal.sectionGroups.map((g) => `${g.id}:${g.updatedAt}:${g.deleted ? 1 : 0}`),
+      sc: freshLocal.sections.map((s) => `${s.id}:${s.updatedAt}:${s.deleted ? 1 : 0}`),
+      mt: (freshLocal.meetings ?? []).map((m) => `${m.id}:${m.updatedAt}`),
+      tk: (freshLocal.tasks ?? []).map((t) => `${t.id}:${t.updatedAt}:${t.deleted ? 1 : 0}`),
+      ik: (freshLocal.inkSamples ?? []).map((s) => s.id),
+    });
+    const manifestChangedLocally = prevEtags['__local_manifest_sig'] !== manifestSignature;
+
     if (
       manifestDirty ||
       manifestNeedsHeal ||
+      manifestChangedLocally ||
       report.uploadedPages > 0 ||
-      (freshLocal.tasks && freshLocal.tasks.length > 0) ||
       (!cursor && remoteIsEmpty)
     ) {
       const manifest: SyncManifest = {
@@ -558,12 +593,16 @@ export class SyncEngine {
         sections: freshLocal.sections,
         meetings: freshLocal.meetings,
         tasks: freshLocal.tasks,
+        inkSamples: freshLocal.inkSamples,
       };
       const mName = this.ctx.e2eePassphrase ? 'manifest.enc' : 'manifest.json';
       await this.provider.put(mName, await this.encodeJson(manifest));
+      nextEtags['__local_manifest_sig'] = manifestSignature;
+      delete nextEtags[mName];
     }
 
     if (report.errors.length === 0) {
+      await this.ctx.setRemoteEtags?.(nextEtags);
       await this.ctx.setCursor(delta.nextCursor);
     }
     return report;

@@ -1,13 +1,15 @@
 package ir.yadnameh.notes
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import android.print.PrintAttributes
 import android.print.PrintManager
+import android.provider.Settings
+import android.util.Base64
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
@@ -16,6 +18,7 @@ import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -34,9 +37,23 @@ class NotaPrintBridge(private val activity: MainActivity) {
   }
 }
 
+class NotaFileBridge(private val activity: MainActivity) {
+  @JavascriptInterface
+  fun saveFileBase64(fileName: String?, mimeType: String?, base64Data: String?, requestId: String?) {
+    val safeName = if (fileName.isNullOrBlank()) "nota-backup.json" else fileName
+    val safeMime = if (mimeType.isNullOrBlank()) "application/octet-stream" else mimeType
+    val reqId = requestId ?: ""
+    val data = base64Data ?: ""
+    activity.runOnUiThread {
+      activity.startSafCreateDocument(safeName, safeMime, data, reqId)
+    }
+  }
+}
+
 class NotaUpdateBridge(private val activity: MainActivity) {
-  @Volatile
-  private var pendingApkFile: File? = null
+  private val prefs by lazy {
+    activity.getSharedPreferences("nota_updater_prefs", Context.MODE_PRIVATE)
+  }
 
   @JavascriptInterface
   fun downloadAndInstallApk(apkUrl: String?, versionLabel: String?) {
@@ -100,7 +117,7 @@ class NotaUpdateBridge(private val activity: MainActivity) {
           throw Exception("Incomplete APK")
         }
 
-        pendingApkFile = outFile
+        prefs.edit().putString("pending_apk_path", outFile.absolutePath).apply()
         activity.runOnUiThread {
           launchPackageInstaller(outFile)
         }
@@ -111,15 +128,21 @@ class NotaUpdateBridge(private val activity: MainActivity) {
             "خطا در دریافت خودکار به‌روزرسانی: ${e.message}",
             Toast.LENGTH_LONG
           ).show()
+          activity.notifyJsUpdateResult(false, e.message ?: "error")
         }
       }
     }.start()
   }
 
   fun resumePendingInstallIfPermitted() {
-    val file = pendingApkFile ?: return
+    val path = prefs.getString("pending_apk_path", null) ?: return
+    val file = File(path)
+    if (!file.exists()) {
+      prefs.edit().remove("pending_apk_path").apply()
+      return
+    }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity.packageManager.canRequestPackageInstalls()) {
-      pendingApkFile = null
+      prefs.edit().remove("pending_apk_path").apply()
       launchPackageInstaller(file)
     }
   }
@@ -140,7 +163,7 @@ class NotaUpdateBridge(private val activity: MainActivity) {
         return
       }
 
-      pendingApkFile = null
+      prefs.edit().remove("pending_apk_path").apply()
       val apkUri = FileProvider.getUriForFile(
         activity,
         "${activity.packageName}.fileprovider",
@@ -152,43 +175,150 @@ class NotaUpdateBridge(private val activity: MainActivity) {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
       }
       activity.startActivity(installIntent)
+      activity.notifyJsUpdateResult(true, "launched")
     } catch (e: Exception) {
       Toast.makeText(
         activity,
         "خطا در اجرای نصاب اندروید: ${e.message}",
         Toast.LENGTH_LONG
       ).show()
+      activity.notifyJsUpdateResult(false, e.message ?: "error")
     }
   }
 }
 
 class MainActivity : TauriActivity() {
+  companion object {
+    private const val REQ_CREATE_DOCUMENT = 9401
+  }
+
   private var updateBridge: NotaUpdateBridge? = null
+  private var pendingSaveBase64: String? = null
+  private var pendingSaveRequestId: String? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    WindowCompat.setDecorFitsSystemWindows(window, true)
+    WindowCompat.setDecorFitsSystemWindows(window, false)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      window.attributes = window.attributes.apply {
+        layoutInDisplayCutoutMode =
+          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+      }
+    }
     @Suppress("DEPRECATION")
     window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+    applyImmersiveFullscreen()
+
     val root = window.decorView.findViewById<android.view.View>(android.R.id.content)
     ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
-      val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-      v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+      // Keep Android system bars hidden (true fullscreen) while still lifting content above the soft keyboard (IME)
+      val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+      v.setPadding(0, 0, 0, ime.bottom)
       insets
     }
   }
 
+  private fun applyImmersiveFullscreen() {
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    controller.systemBarsBehavior =
+      WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    controller.hide(WindowInsetsCompat.Type.systemBars())
+  }
+
   override fun onResume() {
     super.onResume()
+    applyImmersiveFullscreen()
     updateBridge?.resumePendingInstallIfPermitted()
+  }
+
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    if (hasFocus) {
+      applyImmersiveFullscreen()
+    }
   }
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    webView.settings.builtInZoomControls = false
+    webView.settings.displayZoomControls = false
+    webView.settings.setSupportZoom(false)
     val updater = NotaUpdateBridge(this)
     updateBridge = updater
     webView.addJavascriptInterface(NotaPrintBridge(this), "NotaAndroidPrint")
+    webView.addJavascriptInterface(NotaFileBridge(this), "NotaAndroidFiles")
     webView.addJavascriptInterface(updater, "NotaAndroidUpdater")
+  }
+
+  fun startSafCreateDocument(fileName: String, mimeType: String, base64Data: String, requestId: String) {
+    pendingSaveBase64 = base64Data
+    pendingSaveRequestId = requestId
+    try {
+      val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = mimeType
+        putExtra(Intent.EXTRA_TITLE, fileName)
+      }
+      @Suppress("DEPRECATION")
+      startActivityForResult(intent, REQ_CREATE_DOCUMENT)
+    } catch (e: Exception) {
+      pendingSaveBase64 = null
+      val req = pendingSaveRequestId ?: ""
+      pendingSaveRequestId = null
+      notifyJsSaveResult(req, false)
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+    super.onActivityResult(requestCode, resultCode, data)
+    if (requestCode == REQ_CREATE_DOCUMENT) {
+      val reqId = pendingSaveRequestId ?: ""
+      val b64 = pendingSaveBase64
+      pendingSaveBase64 = null
+      pendingSaveRequestId = null
+      val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+      if (uri == null || b64 == null) {
+        notifyJsSaveResult(reqId, false)
+        return
+      }
+      Thread {
+        val ok = try {
+          val bytes = Base64.decode(b64, Base64.DEFAULT)
+          contentResolver.openOutputStream(uri)?.use { out ->
+            out.write(bytes)
+            out.flush()
+          }
+          true
+        } catch (e: Exception) {
+          runOnUiThread {
+            Toast.makeText(this, "خطا در ذخیره فایل: ${e.message}", Toast.LENGTH_LONG).show()
+          }
+          false
+        }
+        runOnUiThread {
+          notifyJsSaveResult(reqId, ok)
+        }
+      }.start()
+    }
+  }
+
+  fun notifyJsSaveResult(requestId: String, ok: Boolean) {
+    val webView = findWebView(window.decorView) ?: return
+    val safeReq = requestId.replace("'", "")
+    webView.evaluateJavascript(
+      "window.dispatchEvent(new CustomEvent('nota:android-save-result',{detail:{requestId:'$safeReq',ok:$ok}}));",
+      null
+    )
+  }
+
+  fun notifyJsUpdateResult(ok: Boolean, status: String) {
+    val webView = findWebView(window.decorView) ?: return
+    val safeStatus = status.replace("'", "")
+    webView.evaluateJavascript(
+      "window.dispatchEvent(new CustomEvent('nota:android-update-result',{detail:{ok:$ok,status:'$safeStatus'}}));",
+      null
+    )
   }
 
   fun findWebView(view: android.view.View): WebView? {

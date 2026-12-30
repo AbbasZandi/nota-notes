@@ -32,7 +32,6 @@ jobs:
         with:
           files: |
             src-tauri/target/release/bundle/nsis/*.exe
-            src-tauri/target/release/bundle/msi/*.msi
             src-tauri/target/release/nota.exe
 
   build-android:
@@ -62,22 +61,43 @@ jobs:
           "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;28.0.13004108"
           echo "NDK_HOME=$SDK_DIR/ndk/28.0.13004108" >> "$GITHUB_ENV"
       - run: npm ci
+      - name: Sync monotonic Android versionCode & versionName
+        run: |
+          VER="$(node -p "require('./package.json').version")"
+          IFS='.' read -r MAJ MIN PAT <<< "${VER%%-*}"
+          VCODE=$((1000 + MAJ * 10000 + MIN * 100 + PAT))
+          printf 'tauri.android.versionCode=%s\ntauri.android.versionName=%s\n' "$VCODE" "$VER" > src-tauri/gen/android/app/tauri.properties
+          cat src-tauri/gen/android/app/tauri.properties
       - run: npx tauri android build --apk --target aarch64
-      - name: Sign Android APK
+      - name: Align, Sign & Verify Android APK
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           SDK_DIR="$ANDROID_HOME"
+          ZIPALIGN="$SDK_DIR/build-tools/36.0.0/zipalign"
           APKSIGNER="$SDK_DIR/build-tools/36.0.0/apksigner"
-          OUT_DIR="src-tauri/gen/android/app/build/outputs/apk/universal/release"
-          UNSIGNED="$OUT_DIR/app-universal-release-unsigned.apk"
-          SIGNED="$OUT_DIR/nota-${GITHUB_REF_NAME#v}-android-signed.apk"
+
+          UNSIGNED="$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*-unsigned.apk' | head -n 1 || true)"
+          if [ -z "$UNSIGNED" ] || [ ! -f "$UNSIGNED" ]; then
+            echo "::error::Could not find unsigned APK under src-tauri/gen/android/app/build/outputs/apk"
+            find src-tauri/gen/android/app/build/outputs/apk -type f || true
+            exit 1
+          fi
+          echo "Found unsigned APK: $UNSIGNED"
+
+          VER="$(node -p "require('./package.json').version")"
+          mkdir -p dist-android
+          ALIGNED="/tmp/nota-${VER}-aligned.apk"
+          SIGNED="dist-android/nota-${VER}-android-signed.apk"
           KEYSTORE="/tmp/nota-release.keystore"
 
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+          "$ZIPALIGN" -p -f -v 4 "$UNSIGNED" "$ALIGNED" > /dev/null
+
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
             echo "Signing APK with permanent repository keystore..."
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE"
             echo "Decoded keystore size: $(wc -c < "$KEYSTORE") bytes"
@@ -85,22 +105,29 @@ jobs:
             KEY_PASS="$(printf '%s' "${ANDROID_KEY_PASSWORD:-$KS_PASS}" | tr -d '\r\n' | sed 's/^PASSWORD=//; s/^[[:space:]]*//; s/[[:space:]]*$//')"
             ALIAS="$(printf '%s' "${ANDROID_KEY_ALIAS:-nota}" | tr -d '\r\n' | sed 's/^ALIAS=//; s/^[[:space:]]*//; s/[[:space:]]*$//')"
             export KS_PASS KEY_PASS
-            echo "Using key alias: $ALIAS"
+            echo "Verifying keystore & alias ($ALIAS)..."
+            keytool -list -keystore "$KEYSTORE" -storepass "$KS_PASS" -alias "$ALIAS" > /dev/null
             "$APKSIGNER" sign \
               --ks "$KEYSTORE" \
               --ks-key-alias "$ALIAS" \
               --ks-pass env:KS_PASS \
               --key-pass env:KEY_PASS \
-              --out "$SIGNED" "$UNSIGNED"
+              --out "$SIGNED" "$ALIGNED"
           else
-            echo "::warning::ANDROID_KEYSTORE_BASE64 secret is not set! Using a temporary keystore — in-place Android upgrades will require uninstall until permanent keystore secrets are added."
+            if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+              echo "::error::ANDROID_KEYSTORE_BASE64 secret is missing on a tagged release! Refusing to sign with an ephemeral key that breaks in-place upgrades."
+              exit 1
+            fi
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret is not set (workflow_dispatch dry-run). Signing with temporary keystore."
             keytool -genkeypair -v -keystore "$KEYSTORE" -storepass android -keypass android -alias nota -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Nota, OU=Mobile, O=Nota, L=Tehran, S=Tehran, C=IR"
-            "$APKSIGNER" sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android --out "$SIGNED" "$UNSIGNED"
+            "$APKSIGNER" sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android --out "$SIGNED" "$ALIGNED"
           fi
-          rm -f "$KEYSTORE"
+
+          rm -f "$KEYSTORE" "$ALIGNED"
+          "$APKSIGNER" verify --print-certs "$SIGNED"
           ls -lh "$SIGNED"
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/v')
         with:
           files: |
-            src-tauri/gen/android/app/build/outputs/apk/universal/release/*-android-signed.apk
+            dist-android/*-android-signed.apk

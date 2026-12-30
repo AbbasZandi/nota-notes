@@ -88,6 +88,12 @@ interface NotebookState {
     sections?: Section[];
     pages?: Page[];
   }) => Promise<void>;
+  replaceLocalEntities: (data: {
+    notebooks: Notebook[];
+    sectionGroups: SectionGroup[];
+    sections: Section[];
+    pages: Page[];
+  }) => Promise<void>;
 }
 
 const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -1485,5 +1491,47 @@ export const useNotebookStore = create<NotebookState>((set, get) => ({
         await enqueueOutbox('page', p.id, p.deleted ? 'delete' : 'upsert');
       }
     }
+  },
+
+  replaceLocalEntities: async ({ notebooks, sectionGroups, sections, pages }) => {
+    await get().flushPendingSaves();
+    const storage = getPlatform().storage;
+    const sortedNb = [...notebooks].sort((a, b) => a.order - b.order);
+    const sortedSg = [...sectionGroups].sort((a, b) => a.order - b.order);
+    const sortedSec = [...sections].sort((a, b) => a.order - b.order);
+    const sortedPages = [...pages].sort((a, b) => a.order - b.order);
+
+    await storage.replaceCollection('notebooks', sortedNb);
+    await storage.replaceCollection('sectionGroups', sortedSg);
+    await storage.replaceCollection('sections', sortedSec);
+    await storage.replaceCollection('pages', sortedPages);
+
+    for (const p of sortedPages) {
+      await indexPageInStorage(p, sortedSec, sortedNb);
+    }
+
+    const activeNb = sortedNb.find((n) => !n.deleted) ?? null;
+    const activeSec =
+      sortedSec.find((s) => !s.deleted && s.notebookId === activeNb?.id) ?? null;
+    const activePage =
+      sortedPages.find((p) => !p.deleted && p.sectionId === activeSec?.id) ?? null;
+
+    set({
+      notebooks: sortedNb,
+      sectionGroups: sortedSg,
+      sections: sortedSec,
+      pages: sortedPages,
+      selectedNotebookId: activeNb?.id ?? null,
+      selectedSectionId: activeSec?.id ?? null,
+      selectedPageId: activePage?.id ?? null,
+      showRecycleBin: false,
+      saveStatus: 'saved',
+    });
+
+    await enqueueOutbox('manifest', 'restore-replace', 'upsert');
+    for (const p of sortedPages) {
+      await enqueueOutbox('page', p.id, p.deleted ? 'delete' : 'upsert');
+    }
+    await storage.checkpoint?.();
   },
 }));

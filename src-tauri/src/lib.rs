@@ -91,6 +91,8 @@ pub fn run() {
             db::db_get_item,
             db::db_upsert_item,
             db::db_delete_item,
+            db::db_replace_collection,
+            db::db_checkpoint,
             db::db_index_fts,
             db::db_delete_fts,
             db::db_search_fts,
@@ -107,6 +109,7 @@ pub fn run() {
             lan_sync::sync_host_status,
             lan_sync::sync_host_start,
             lan_sync::sync_host_stop,
+            lan_sync::sync_ensure_firewall,
             updater_ext::download_and_install_windows_update,
         ])
         .run(tauri::generate_context!())

@@ -27,6 +27,7 @@ pub fn init_connection_at(path: &PathBuf) -> Result<Connection, String> {
         "
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
+        PRAGMA busy_timeout = 5000;
         CREATE TABLE IF NOT EXISTS meta (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
@@ -172,6 +173,42 @@ pub fn db_delete_item(
             params![collection, id],
         )
         .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub fn db_replace_collection(
+    state: State<'_, DbState>,
+    collection: String,
+    items: Vec<(String, String)>,
+) -> Result<(), String> {
+    let mut guard = state.0.lock().map_err(|_| "DB lock poisoned".to_string())?;
+    let conn = guard.as_mut().ok_or_else(|| "DB not initialized".to_string())?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM items WHERE collection = ?1", params![collection])
+        .map_err(|e| e.to_string())?;
+    {
+        let mut stmt = tx
+            .prepare(
+                "INSERT INTO items (collection, id, json_data) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(collection, id) DO UPDATE SET json_data = excluded.json_data",
+            )
+            .map_err(|e| e.to_string())?;
+        for (id, json_data) in items {
+            stmt.execute(params![collection, id, json_data])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn db_checkpoint(state: State<'_, DbState>) -> Result<(), String> {
+    with_db(&state, |conn| {
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(|e| e.to_string())?;
         Ok(())
     })
 }

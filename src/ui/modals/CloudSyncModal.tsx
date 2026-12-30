@@ -18,6 +18,7 @@ import {
   RefreshCw,
   ScanLine,
   Settings2,
+  ShieldCheck,
   Smartphone,
   Upload,
   Wifi,
@@ -25,7 +26,7 @@ import {
 } from 'lucide-react';
 import { formatJalaliDate } from '@core/jalali/jalali';
 import { parseHostSyncCode } from '@core/sync/HostSyncProvider';
-import { isTauriRuntime } from '@platform/index';
+import { isDesktopTauri as checkDesktopTauri } from '@platform/index';
 import { useSyncStore } from '@store/useSyncStore';
 import { useSettingsStore } from '@store/useSettingsStore';
 import { HostQrCode, QrScannerModal } from './QrSyncParts';
@@ -71,8 +72,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   } = useSyncStore();
   const { digitMode, autoSync, setAutoSync } = useSettingsStore();
 
-  const isDesktopTauri =
-    isTauriRuntime() && !(typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent));
+  const isDesktopTauri = checkDesktopTauri();
 
   const [oneDriveId, setOneDriveId] = useState(clientConfig.oneDriveClientId);
   const [dropboxId, setDropboxId] = useState(clientConfig.dropboxClientId);
@@ -88,6 +88,8 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   const [showQrCode, setShowQrCode] = useState(true);
   const [showQrScanner, setShowQrScanner] = useState(false);
   const [qrToast, setQrToast] = useState<string | null>(null);
+  const [firewallMsg, setFirewallMsg] = useState<string | null>(null);
+  const [firewallBusy, setFirewallBusy] = useState(false);
   const [syncCodeInput, setSyncCodeInput] = useState(
     hostUrl && hostToken ? `${hostUrl}|${hostToken}` : '',
   );
@@ -135,11 +137,28 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     }
   };
 
+  const handleEnsureFirewall = async () => {
+    if (!isDesktopTauri || firewallBusy) return;
+    setFirewallBusy(true);
+    setFirewallMsg(null);
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const msg = await invoke<string>('sync_ensure_firewall', {
+        port: hostStatus?.port ?? 8443,
+      });
+      setFirewallMsg(msg);
+    } catch (err) {
+      setFirewallMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setFirewallBusy(false);
+    }
+  };
+
   const handleConnectByCode = async (e: React.FormEvent) => {
     e.preventDefault();
     const parsed = parseHostSyncCode(syncCodeInput);
     if (!parsed) {
-      setQrToast('فرمت کد نامعتبر است. نمونه: 192.168.1.5:17845|token');
+      setQrToast('فرمت کد نامعتبر است. نمونه: 192.168.1.5:8443|token');
       setTimeout(() => setQrToast(null), 3500);
       return;
     }
@@ -184,7 +203,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
       }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs"
     >
-      <div className="animate-modal-pop max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-border bg-elevated p-5 shadow-2xl">
+      <div className="animate-modal-pop max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-border bg-elevated p-5 shadow-2xl">
         {/* Header */}
         <div className="mb-4 flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -362,6 +381,28 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                       <span>{copiedCode ? 'کپی شد' : 'کپی'}</span>
                     </button>
                   </div>
+
+                  {/* 1-click Windows Defender Firewall allowance */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={firewallBusy}
+                      onClick={() => void handleEnsureFirewall()}
+                      className="flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      <span>
+                        {firewallBusy
+                          ? 'در حال تنظیم فایروال...'
+                          : `باز کردن پورت ${hostStatus.port} در فایروال ویندوز`}
+                      </span>
+                    </button>
+                  </div>
+                  {firewallMsg && (
+                    <div className="rounded-lg bg-accent-soft px-2.5 py-1.5 text-[11px] text-accent">
+                      {firewallMsg}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -389,7 +430,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                 dir="ltr"
                 value={syncCodeInput}
                 onChange={(e) => setSyncCodeInput(e.target.value)}
-                placeholder="192.168.1.5:17845|token"
+                placeholder="192.168.1.5:8443|token"
                 className="min-w-0 flex-1 rounded-lg border border-border bg-elevated px-2.5 py-2 text-[11px] outline-none focus:border-accent"
               />
               <button
@@ -472,8 +513,8 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                     className="w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 text-[11px] outline-none focus:border-accent"
                   />
                   <div className="text-[10px] leading-relaxed text-ink-muted">
-                    اگر گوشی متصل نمی‌شود، مطمئن شوید فایروال ویندوز پورت{' '}
-                    <code dir="ltr">17845</code> را باز گذاشته و VPN خاموش است (یا از Tailscale استفاده کنید).
+                    اگر گوشی متصل نمی‌شود، روی دکمه «باز کردن پورت در فایروال ویندوز» کلیک کنید و مطمئن شوید VPN خاموش است (پورت امن{' '}
+                    <code dir="ltr">{hostStatus?.port ?? 8443}</code>).
                   </div>
                 </div>
               )}

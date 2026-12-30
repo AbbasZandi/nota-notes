@@ -72,7 +72,18 @@ pub async fn download_and_install_windows_update(
         let meta = std::fs::metadata(&dest_clone)
             .map_err(|_| "فایل دانلودشده یافت نشد.".to_string())?;
         if meta.len() < 100_000 {
+            let _ = std::fs::remove_file(&dest_clone);
             return Err("فایل به‌روزرسانی ناقص دانلود شد.".to_string());
+        }
+        if dest_clone.to_lowercase().ends_with(".exe") {
+            let mut header = [0u8; 2];
+            use std::io::Read;
+            let mut f = std::fs::File::open(&dest_clone)
+                .map_err(|_| "امکان خواندن فایل دانلودشده وجود ندارد.".to_string())?;
+            if f.read_exact(&mut header).is_err() || header != *b"MZ" {
+                let _ = std::fs::remove_file(&dest_clone);
+                return Err("فایل دانلودشده یک نصاب معتبر ویندوز نیست.".to_string());
+            }
         }
 
         // Launch installer cleanly after current process releases nota.exe file lock (supports in-place upgrade without uninstall!)
@@ -80,14 +91,14 @@ pub async fn download_and_install_windows_update(
         let current_pid = std::process::id();
         let launch_cmd = if dest_clone.to_lowercase().ends_with(".msi") {
             format!(
-                "Wait-Process -Id {current_pid} -Timeout 10 -ErrorAction SilentlyContinue; \
-                 Start-Sleep -Milliseconds 400; \
+                "Wait-Process -Id {current_pid} -Timeout 15 -ErrorAction SilentlyContinue; \
+                 Start-Sleep -Milliseconds 500; \
                  Start-Process msiexec -ArgumentList '/i','\"{escaped_dest}\"','/passive'"
             )
         } else {
             format!(
-                "Wait-Process -Id {current_pid} -Timeout 10 -ErrorAction SilentlyContinue; \
-                 Start-Sleep -Milliseconds 400; \
+                "Wait-Process -Id {current_pid} -Timeout 15 -ErrorAction SilentlyContinue; \
+                 Start-Sleep -Milliseconds 500; \
                  Start-Process -FilePath '{escaped_dest}' -ArgumentList '/P','/R'"
             )
         };

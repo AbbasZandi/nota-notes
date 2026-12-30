@@ -105,6 +105,27 @@ class BrowserStoragePort implements StoragePort {
     await db.delete('items', `${collection}:${id}`);
   }
 
+  async replaceCollection<T extends { id: string }>(collection: string, items: T[]): Promise<void> {
+    const db = await this.getDb();
+    const tx = db.transaction('items', 'readwrite');
+    const store = tx.objectStore('items');
+    const keys = await store.getAllKeys();
+    const prefix = `${collection}:`;
+    for (const k of keys) {
+      if (typeof k === 'string' && k.startsWith(prefix)) {
+        await store.delete(k);
+      }
+    }
+    for (const item of items) {
+      await store.put(item, `${prefix}${item.id}`);
+    }
+    await tx.done;
+  }
+
+  async checkpoint(): Promise<void> {
+    // IndexedDB commits per transaction automatically
+  }
+
   async indexPageFts(
     pageId: string,
     sectionId: string,

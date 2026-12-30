@@ -21,6 +21,8 @@ export interface StoragePort {
   getItem<T>(collection: string, id: string): Promise<T | null>;
   upsertItem<T extends { id: string }>(collection: string, item: T): Promise<void>;
   deleteItem(collection: string, id: string): Promise<void>;
+  replaceCollection<T extends { id: string }>(collection: string, items: T[]): Promise<void>;
+  checkpoint?(): Promise<void>;
   indexPageFts(
     pageId: string,
     sectionId: string,

@@ -66,16 +66,18 @@ export const SelectionMiniToolbar: React.FC<SelectionMiniToolbarProps> = ({
     };
 
     const hideOnScroll = () => updateBar();
+    const hideOnBlur = () => setCoords(null);
 
     updateBar();
     editor.on('selectionUpdate', updateBar);
     editor.on('transaction', updateBar);
-    editor.on('blur', () => setCoords(null));
+    editor.on('blur', hideOnBlur);
     window.addEventListener('scroll', hideOnScroll, true);
     window.addEventListener('resize', hideOnScroll);
     return () => {
       editor.off('selectionUpdate', updateBar);
       editor.off('transaction', updateBar);
+      editor.off('blur', hideOnBlur);
       window.removeEventListener('scroll', hideOnScroll, true);
       window.removeEventListener('resize', hideOnScroll);
     };

@@ -56,29 +56,49 @@ export class HostSyncProvider implements SyncProvider {
     const ok = await this.checkHealth();
     if (!ok) {
       throw new Error(
-        `اتصال به هاست (${this.baseUrl}) برقرار نشد. مطمئن شوید: ۱) هر دو دستگاه روی یک Wi-Fi هستند، ۲) هاست روی ویندوز روشن است، ۳) فایروال ویندوز پورت 17845 را نبسته است.`,
+        `اتصال به هاست (${this.baseUrl}) برقرار نشد. مطمئن شوید: ۱) هر دو دستگاه روی یک Wi-Fi هستند، ۲) هاست روی ویندوز روشن است، ۳) دکمه «باز کردن فایروال ویندوز» را روی کامپیوتر زده‌اید.`,
       );
     }
   }
 
   async list(prefix = ''): Promise<RemoteEntry[]> {
     const clean = prefix.replace(/^\/+/, '');
-    const res = await fetch(`${this.baseUrl}/sync/list?prefix=${encodeURIComponent(clean)}`, {
-      method: 'GET',
-      headers: this.headers(),
-    });
+    const res = await this.fetchWithTimeout(
+      `${this.baseUrl}/sync/list?meta=1&prefix=${encodeURIComponent(clean)}`,
+      {
+        method: 'GET',
+        headers: this.headers(),
+      },
+      15000,
+    );
     if (res.status === 401) throw new Error('رمز اتصال هاست نامعتبر است (401).');
     if (!res.ok) throw new Error(`خطای دریافت فهرست فایل‌ها از هاست (${res.status})`);
-    const paths = (await res.json()) as string[];
-    return paths.map((p) => ({ path: p, deleted: false }));
+    const raw = (await res.json()) as Array<string | { path: string; size?: number; mtime?: number }>;
+    return raw.map((item) => {
+      if (typeof item === 'string') {
+        return { path: item, deleted: false };
+      }
+      return {
+        path: item.path,
+        deleted: false,
+        etag:
+          item.size !== undefined && item.mtime !== undefined
+            ? `${item.size}:${item.mtime}`
+            : undefined,
+      };
+    });
   }
 
   async get(path: string): Promise<Uint8Array | null> {
     const clean = path.replace(/^\/+/, '');
-    const res = await fetch(`${this.baseUrl}/sync/file/${encodeURI(clean)}`, {
-      method: 'GET',
-      headers: this.headers(),
-    });
+    const res = await this.fetchWithTimeout(
+      `${this.baseUrl}/sync/file/${encodeURI(clean)}`,
+      {
+        method: 'GET',
+        headers: this.headers(),
+      },
+      45000,
+    );
     if (res.status === 404) return null;
     if (res.status === 401) throw new Error('رمز اتصال هاست نامعتبر است (401).');
     if (!res.ok) throw new Error(`خطای دریافت فایل از هاست (${res.status})`);
@@ -89,21 +109,29 @@ export class HostSyncProvider implements SyncProvider {
     const clean = path.replace(/^\/+/, '');
     const copy = new Uint8Array(data.byteLength);
     copy.set(data);
-    const res = await fetch(`${this.baseUrl}/sync/file/${encodeURI(clean)}`, {
-      method: 'PUT',
-      headers: this.headers({ 'Content-Type': 'application/octet-stream' }),
-      body: copy.buffer,
-    });
+    const res = await this.fetchWithTimeout(
+      `${this.baseUrl}/sync/file/${encodeURI(clean)}`,
+      {
+        method: 'PUT',
+        headers: this.headers({ 'Content-Type': 'application/octet-stream' }),
+        body: copy.buffer,
+      },
+      45000,
+    );
     if (res.status === 401) throw new Error('رمز اتصال هاست نامعتبر است (401).');
     if (!res.ok) throw new Error(`خطای ارسال فایل به هاست (${res.status})`);
   }
 
   async delete(path: string): Promise<void> {
     const clean = path.replace(/^\/+/, '');
-    const res = await fetch(`${this.baseUrl}/sync/file/${encodeURI(clean)}`, {
-      method: 'DELETE',
-      headers: this.headers(),
-    });
+    const res = await this.fetchWithTimeout(
+      `${this.baseUrl}/sync/file/${encodeURI(clean)}`,
+      {
+        method: 'DELETE',
+        headers: this.headers(),
+      },
+      15000,
+    );
     if (res.status === 401) throw new Error('رمز اتصال هاست نامعتبر است (401).');
     if (!res.ok && res.status !== 404) throw new Error(`خطای حذف فایل در هاست (${res.status})`);
   }

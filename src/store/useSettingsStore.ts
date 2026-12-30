@@ -12,7 +12,7 @@ export type NotificationPosition =
   | 'top-left'
   | 'top-center';
 
-interface SettingsState {
+export interface SettingsSnapshot {
   theme: ThemeMode;
   locale: Locale;
   digitMode: DigitMode;
@@ -28,6 +28,12 @@ interface SettingsState {
   notificationPosition: NotificationPosition;
   autoSync: boolean;
   canvasPageSize: CanvasPageSize;
+}
+
+interface SettingsState extends SettingsSnapshot {
+  loadSettingsFromDb: () => Promise<void>;
+  exportSettingsSnapshot: () => SettingsSnapshot;
+  applySettingsSnapshot: (snap: Partial<SettingsSnapshot>) => void;
   setTheme: (theme: ThemeMode) => void;
   setLocale: (locale: Locale) => void;
   setDigitMode: (mode: DigitMode) => void;
@@ -57,30 +63,41 @@ function loadInitialSettings(): Partial<SettingsState> {
   }
 }
 
+const SETTINGS_META_KEY = 'app_settings_v2';
+
+function extractSnapshot(state: SettingsState): SettingsSnapshot {
+  return {
+    theme: state.theme,
+    locale: state.locale,
+    digitMode: state.digitMode,
+    showGregorianAlongside: state.showGregorianAlongside,
+    defaultFontFamily: state.defaultFontFamily,
+    defaultFontSize: state.defaultFontSize,
+    lineHeight: state.lineHeight,
+    quickNoteShortcut: state.quickNoteShortcut,
+    autostart: state.autostart,
+    minimizeToTray: state.minimizeToTray,
+    notificationsEnabled: state.notificationsEnabled,
+    notificationSound: state.notificationSound,
+    notificationPosition: state.notificationPosition,
+    autoSync: state.autoSync,
+    canvasPageSize: state.canvasPageSize,
+  };
+}
+
 function persistSettings(state: SettingsState): void {
+  const json = JSON.stringify(extractSnapshot(state));
   try {
-    localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({
-        theme: state.theme,
-        locale: state.locale,
-        digitMode: state.digitMode,
-        showGregorianAlongside: state.showGregorianAlongside,
-        defaultFontFamily: state.defaultFontFamily,
-        defaultFontSize: state.defaultFontSize,
-        lineHeight: state.lineHeight,
-        quickNoteShortcut: state.quickNoteShortcut,
-        autostart: state.autostart,
-        minimizeToTray: state.minimizeToTray,
-        notificationsEnabled: state.notificationsEnabled,
-        notificationSound: state.notificationSound,
-        notificationPosition: state.notificationPosition,
-        autoSync: state.autoSync,
-        canvasPageSize: state.canvasPageSize,
-      }),
-    );
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(STORAGE_KEY, json);
+    }
   } catch {
     // ignore storage quota errors
+  }
+  if (typeof window !== 'undefined') {
+    void getPlatform()
+      .storage.setMeta(SETTINGS_META_KEY, json)
+      .catch(() => {});
   }
 }
 
@@ -102,6 +119,37 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   notificationPosition: initial.notificationPosition ?? 'bottom-right',
   autoSync: initial.autoSync ?? true,
   canvasPageSize: initial.canvasPageSize ?? 'a4',
+
+  loadSettingsFromDb: async () => {
+    try {
+      const storage = getPlatform().storage;
+      await storage.init();
+      const raw = await storage.getMeta(SETTINGS_META_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<SettingsSnapshot>;
+        set((s) => ({ ...s, ...parsed }));
+        try {
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(extractSnapshot(get())));
+          }
+        } catch {
+          // ignore
+        }
+        get().applyThemeToDom();
+      } else {
+        // Seed SQLite meta from initial localStorage settings
+        await storage.setMeta(SETTINGS_META_KEY, JSON.stringify(extractSnapshot(get())));
+      }
+    } catch {
+      // ignore if storage unavailable
+    }
+  },
+  exportSettingsSnapshot: () => extractSnapshot(get()),
+  applySettingsSnapshot: (snap) => {
+    set((s) => ({ ...s, ...snap }));
+    persistSettings(get());
+    get().applyThemeToDom();
+  },
 
   setTheme: (theme) => {
     set({ theme });

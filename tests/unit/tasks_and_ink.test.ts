@@ -105,7 +105,7 @@ describe('Sync JSON self-healing & Backup integrity', () => {
       assets: [],
     });
     const parsed = parseBackupJson(`\uFEFF${raw}\0\0`);
-    expect(parsed.schemaVersion).toBe(1);
+    expect(parsed.schemaVersion).toBe(2);
     expect(parsed.app).toBe('nota');
     expect(parsed.notebooks).toEqual([]);
     expect(parsed.pages).toEqual([]);

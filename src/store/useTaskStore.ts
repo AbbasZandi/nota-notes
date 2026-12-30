@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { createId, nowIso } from '@core/models/types';
+import { getPlatform } from '@platform/index';
 
 export type TaskPriority = 'low' | 'medium' | 'high';
 
@@ -28,6 +29,8 @@ export interface TaskItem {
   linkedPageId?: string | null;
   completed: boolean;
   completedAt: string | null;
+  deleted?: boolean;
+  deletedAt?: string | null;
   createdAt: string;
   updatedAt: string;
   history: TaskHistoryEntry[];
@@ -35,7 +38,9 @@ export interface TaskItem {
 
 export const TASK_CATEGORIES = ['شخصی', 'کار', 'مطالعه', 'پروژه', 'خرید'] as const;
 
-const STORAGE_KEY = 'nota_tasks_v1';
+const LEGACY_STORAGE_KEY = 'nota_tasks_v1';
+const COLLECTION = 'tasks';
+const MAX_HISTORY_PER_TASK = 40;
 
 function normalizeTask(raw: TaskItem): TaskItem {
   return {
@@ -50,13 +55,16 @@ function normalizeTask(raw: TaskItem): TaskItem {
     linkedPageId: raw.linkedPageId ?? null,
     completed: Boolean(raw.completed),
     completedAt: raw.completedAt ?? null,
-    history: Array.isArray(raw.history) ? raw.history : [],
+    deleted: Boolean(raw.deleted),
+    deletedAt: raw.deletedAt ?? null,
+    history: Array.isArray(raw.history) ? raw.history.slice(-MAX_HISTORY_PER_TASK) : [],
   };
 }
 
-function loadTasksFromStorage(): TaskItem[] {
+function loadLegacyTasksFromLocalStorage(): TaskItem[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(LEGACY_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     return Array.isArray(parsed) ? (parsed as TaskItem[]).map(normalizeTask) : [];
@@ -65,12 +73,20 @@ function loadTasksFromStorage(): TaskItem[] {
   }
 }
 
-function saveTasksToStorage(tasks: TaskItem[]): void {
+function mirrorTasksToLocalStorage(tasks: TaskItem[]): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks));
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(LEGACY_STORAGE_KEY, JSON.stringify(tasks));
   } catch {
-    // ignore quota errors
+    // ignore quota errors; SQLite/IndexedDB is the primary source of truth
   }
+}
+
+function persistTaskAsync(task: TaskItem): void {
+  if (typeof window === 'undefined') return;
+  void getPlatform()
+    .storage.upsertItem(COLLECTION, task)
+    .catch(() => {});
 }
 
 function notifyLocalChange(): void {
@@ -80,9 +96,12 @@ function notifyLocalChange(): void {
 }
 
 interface TaskStoreState {
+  /** Active (non-deleted) tasks for UI consumption */
   tasks: TaskItem[];
+  /** All tasks including tombstones (`deleted: true`) for Sync & Backup */
+  allTasks: TaskItem[];
   loaded: boolean;
-  loadTasks: () => void;
+  loadTasks: () => Promise<void>;
   addTask: (input: {
     title: string;
     description?: string;
@@ -118,14 +137,52 @@ interface TaskStoreState {
   deleteTask: (id: string) => void;
   clearCompleted: () => void;
   mergeTasks: (incoming: TaskItem[]) => void;
+  replaceAllTasks: (incoming: TaskItem[]) => Promise<void>;
+}
+
+const initialLegacy = loadLegacyTasksFromLocalStorage();
+
+function visibleOnly(all: TaskItem[]): TaskItem[] {
+  return all.filter((t) => !t.deleted);
 }
 
 export const useTaskStore = create<TaskStoreState>((set, get) => ({
-  tasks: loadTasksFromStorage(),
-  loaded: true,
+  tasks: visibleOnly(initialLegacy),
+  allTasks: initialLegacy,
+  loaded: false,
 
-  loadTasks: () => {
-    set({ tasks: loadTasksFromStorage(), loaded: true });
+  loadTasks: async () => {
+    try {
+      const storage = getPlatform().storage;
+      await storage.init();
+      const storedRaw = await storage.getAllItems<TaskItem>(COLLECTION);
+      const stored = storedRaw.map(normalizeTask);
+      const legacy = loadLegacyTasksFromLocalStorage();
+
+      // One-time merge/migration from legacy localStorage into SQLite/IndexedDB
+      const map = new Map<string, TaskItem>();
+      for (const t of stored) map.set(t.id, t);
+      let migrated = false;
+      for (const lt of legacy) {
+        const ex = map.get(lt.id);
+        if (!ex || lt.updatedAt > ex.updatedAt) {
+          map.set(lt.id, lt);
+          await storage.upsertItem(COLLECTION, lt);
+          migrated = true;
+        }
+      }
+
+      const all = Array.from(map.values()).sort((a, b) =>
+        b.createdAt.localeCompare(a.createdAt),
+      );
+      if (migrated || stored.length > 0) {
+        mirrorTasksToLocalStorage(all);
+      }
+      set({ allTasks: all, tasks: visibleOnly(all), loaded: true });
+    } catch {
+      const fallback = loadLegacyTasksFromLocalStorage();
+      set({ allTasks: fallback, tasks: visibleOnly(fallback), loaded: true });
+    }
   },
 
   addTask: ({
@@ -152,23 +209,27 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       linkedPageId,
       completed: false,
       completedAt: null,
+      deleted: false,
+      deletedAt: null,
       createdAt: ts,
       updatedAt: ts,
       history: [{ at: ts, action: 'created', note: title.trim() }],
     };
-    const next = [task, ...get().tasks];
-    saveTasksToStorage(next);
-    set({ tasks: next });
+    const nextAll = [task, ...get().allTasks];
+    mirrorTasksToLocalStorage(nextAll);
+    persistTaskAsync(task);
+    set({ allTasks: nextAll, tasks: visibleOnly(nextAll) });
     notifyLocalChange();
     return task;
   },
 
   updateTask: (id, patch, recordHistory = true) => {
     const ts = nowIso();
-    const next = get().tasks.map((t) => {
+    let updatedItem: TaskItem | null = null;
+    const nextAll = get().allTasks.map((t) => {
       if (t.id !== id) return t;
       const dueChanged = 'dueDate' in patch && patch.dueDate !== t.dueDate;
-      return {
+      updatedItem = {
         ...t,
         ...patch,
         reminderFired:
@@ -178,20 +239,26 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
               ? false
               : t.reminderFired,
         updatedAt: ts,
-        history: recordHistory ? [...t.history, { at: ts, action: 'edited' as const }] : t.history,
+        history: recordHistory
+          ? [...t.history, { at: ts, action: 'edited' as const }].slice(-MAX_HISTORY_PER_TASK)
+          : t.history,
       };
+      return updatedItem;
     });
-    saveTasksToStorage(next);
-    set({ tasks: next });
+    if (!updatedItem) return;
+    mirrorTasksToLocalStorage(nextAll);
+    persistTaskAsync(updatedItem);
+    set({ allTasks: nextAll, tasks: visibleOnly(nextAll) });
     notifyLocalChange();
   },
 
   toggleTaskComplete: (id) => {
     const ts = nowIso();
-    const next = get().tasks.map((t) => {
+    let updatedItem: TaskItem | null = null;
+    const nextAll = get().allTasks.map((t) => {
       if (t.id !== id) return t;
       const nowDone = !t.completed;
-      return {
+      updatedItem = {
         ...t,
         completed: nowDone,
         completedAt: nowDone ? ts : null,
@@ -199,21 +266,29 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
         history: [
           ...t.history,
           { at: ts, action: nowDone ? ('completed' as const) : ('reopened' as const) },
-        ],
+        ].slice(-MAX_HISTORY_PER_TASK),
       };
+      return updatedItem;
     });
-    saveTasksToStorage(next);
-    set({ tasks: next });
+    if (!updatedItem) return;
+    mirrorTasksToLocalStorage(nextAll);
+    persistTaskAsync(updatedItem);
+    set({ allTasks: nextAll, tasks: visibleOnly(nextAll) });
     notifyLocalChange();
   },
 
   toggleTaskStar: (id) => {
     const ts = nowIso();
-    const next = get().tasks.map((t) =>
-      t.id === id ? { ...t, starred: !t.starred, updatedAt: ts } : t,
-    );
-    saveTasksToStorage(next);
-    set({ tasks: next });
+    let updatedItem: TaskItem | null = null;
+    const nextAll = get().allTasks.map((t) => {
+      if (t.id !== id) return t;
+      updatedItem = { ...t, starred: !t.starred, updatedAt: ts };
+      return updatedItem;
+    });
+    if (!updatedItem) return;
+    mirrorTasksToLocalStorage(nextAll);
+    persistTaskAsync(updatedItem);
+    set({ allTasks: nextAll, tasks: visibleOnly(nextAll) });
     notifyLocalChange();
   },
 
@@ -221,87 +296,130 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     const trimmed = title.trim();
     if (!trimmed) return;
     const ts = nowIso();
-    const next = get().tasks.map((t) =>
-      t.id === taskId
-        ? {
-            ...t,
-            subtasks: [...(t.subtasks ?? []), { id: createId(), title: trimmed, completed: false }],
-            updatedAt: ts,
-          }
-        : t,
-    );
-    saveTasksToStorage(next);
-    set({ tasks: next });
+    let updatedItem: TaskItem | null = null;
+    const nextAll = get().allTasks.map((t) => {
+      if (t.id !== taskId) return t;
+      updatedItem = {
+        ...t,
+        subtasks: [...(t.subtasks ?? []), { id: createId(), title: trimmed, completed: false }],
+        updatedAt: ts,
+      };
+      return updatedItem;
+    });
+    if (!updatedItem) return;
+    mirrorTasksToLocalStorage(nextAll);
+    persistTaskAsync(updatedItem);
+    set({ allTasks: nextAll, tasks: visibleOnly(nextAll) });
     notifyLocalChange();
   },
 
   toggleSubtask: (taskId, subtaskId) => {
     const ts = nowIso();
-    const next = get().tasks.map((t) =>
-      t.id === taskId
-        ? {
-            ...t,
-            subtasks: (t.subtasks ?? []).map((s) =>
-              s.id === subtaskId ? { ...s, completed: !s.completed } : s,
-            ),
-            updatedAt: ts,
-          }
-        : t,
-    );
-    saveTasksToStorage(next);
-    set({ tasks: next });
+    let updatedItem: TaskItem | null = null;
+    const nextAll = get().allTasks.map((t) => {
+      if (t.id !== taskId) return t;
+      updatedItem = {
+        ...t,
+        subtasks: (t.subtasks ?? []).map((s) =>
+          s.id === subtaskId ? { ...s, completed: !s.completed } : s,
+        ),
+        updatedAt: ts,
+      };
+      return updatedItem;
+    });
+    if (!updatedItem) return;
+    mirrorTasksToLocalStorage(nextAll);
+    persistTaskAsync(updatedItem);
+    set({ allTasks: nextAll, tasks: visibleOnly(nextAll) });
     notifyLocalChange();
   },
 
   deleteSubtask: (taskId, subtaskId) => {
     const ts = nowIso();
-    const next = get().tasks.map((t) =>
-      t.id === taskId
-        ? {
-            ...t,
-            subtasks: (t.subtasks ?? []).filter((s) => s.id !== subtaskId),
-            updatedAt: ts,
-          }
-        : t,
-    );
-    saveTasksToStorage(next);
-    set({ tasks: next });
+    let updatedItem: TaskItem | null = null;
+    const nextAll = get().allTasks.map((t) => {
+      if (t.id !== taskId) return t;
+      updatedItem = {
+        ...t,
+        subtasks: (t.subtasks ?? []).filter((s) => s.id !== subtaskId),
+        updatedAt: ts,
+      };
+      return updatedItem;
+    });
+    if (!updatedItem) return;
+    mirrorTasksToLocalStorage(nextAll);
+    persistTaskAsync(updatedItem);
+    set({ allTasks: nextAll, tasks: visibleOnly(nextAll) });
     notifyLocalChange();
   },
 
   deleteTask: (id) => {
-    const next = get().tasks.filter((t) => t.id !== id);
-    saveTasksToStorage(next);
-    set({ tasks: next });
+    // Soft-delete with tombstone so deletions propagate cleanly across synced devices
+    const ts = nowIso();
+    let tombstone: TaskItem | null = null;
+    const nextAll = get().allTasks.map((t) => {
+      if (t.id !== id) return t;
+      tombstone = { ...t, deleted: true, deletedAt: ts, updatedAt: ts };
+      return tombstone;
+    });
+    if (!tombstone) return;
+    mirrorTasksToLocalStorage(nextAll);
+    persistTaskAsync(tombstone);
+    set({ allTasks: nextAll, tasks: visibleOnly(nextAll) });
     notifyLocalChange();
   },
 
   clearCompleted: () => {
-    const next = get().tasks.filter((t) => !t.completed);
-    saveTasksToStorage(next);
-    set({ tasks: next });
+    const ts = nowIso();
+    const tombstones: TaskItem[] = [];
+    const nextAll = get().allTasks.map((t) => {
+      if (!t.completed || t.deleted) return t;
+      const dead: TaskItem = { ...t, deleted: true, deletedAt: ts, updatedAt: ts };
+      tombstones.push(dead);
+      return dead;
+    });
+    if (tombstones.length === 0) return;
+    mirrorTasksToLocalStorage(nextAll);
+    for (const dead of tombstones) persistTaskAsync(dead);
+    set({ allTasks: nextAll, tasks: visibleOnly(nextAll) });
     notifyLocalChange();
   },
 
   mergeTasks: (incoming) => {
     if (!Array.isArray(incoming) || incoming.length === 0) return;
-    const map = new Map<string, TaskItem>(get().tasks.map((t) => [t.id, t]));
-    let changed = false;
+    const map = new Map<string, TaskItem>(get().allTasks.map((t) => [t.id, t]));
+    const changedItems: TaskItem[] = [];
     for (const raw of incoming) {
       if (!raw || typeof raw.id !== 'string') continue;
       const item = normalizeTask(raw);
       const existing = map.get(item.id);
       if (!existing || item.updatedAt > existing.updatedAt) {
         map.set(item.id, item);
-        changed = true;
+        changedItems.push(item);
       }
     }
-    if (changed) {
+    if (changedItems.length > 0) {
       const merged = Array.from(map.values()).sort((a, b) =>
         b.createdAt.localeCompare(a.createdAt),
       );
-      saveTasksToStorage(merged);
-      set({ tasks: merged });
+      mirrorTasksToLocalStorage(merged);
+      for (const item of changedItems) persistTaskAsync(item);
+      set({ allTasks: merged, tasks: visibleOnly(merged) });
     }
+  },
+
+  replaceAllTasks: async (incoming) => {
+    const normalized = incoming
+      .filter((t) => t && typeof t.id === 'string')
+      .map(normalizeTask)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    try {
+      await getPlatform().storage.replaceCollection(COLLECTION, normalized);
+    } catch {
+      // fallback if storage not initialized in unit tests
+    }
+    mirrorTasksToLocalStorage(normalized);
+    set({ allTasks: normalized, tasks: visibleOnly(normalized), loaded: true });
+    notifyLocalChange();
   },
 }));

@@ -272,11 +272,10 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
       draftPointsRef.current = null;
       const computePt = (ev: PointerEvent, isStart: boolean): [number, number, number] => {
         const rect = svgEl.getBoundingClientRect();
-        const scaleX = svgEl.clientWidth > 0 ? rect.width / svgEl.clientWidth : 1;
-        const scaleY = svgEl.clientHeight > 0 ? rect.height / svgEl.clientHeight : 1;
+        const scale = Math.max(0.25, zoom / 100);
         const liveOffset = isRtl && svgEl.clientWidth > 0 ? svgEl.clientWidth - RTL_INK_ANCHOR_WIDTH : 0;
-        const rawX = (ev.clientX - rect.left) / scaleX - liveOffset;
-        const rawY = (ev.clientY - rect.top) / scaleY;
+        const rawX = (ev.clientX - rect.left) / scale - liveOffset;
+        const rawY = (ev.clientY - rect.top) / scale;
         const [sx, sy] = projectOntoRuler(rawX, rawY, isStart);
         return [sx, sy, ev.pressure > 0 ? ev.pressure : 0.5];
       };
@@ -284,10 +283,71 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
       const targetPointerId = nativeEvent.pointerId;
       activePenPointerId.current = targetPointerId;
       const firstPt = computePt(nativeEvent, true);
+      const isBarrelErase =
+        (nativeEvent.buttons & 32) !== 0 ||
+        (nativeEvent.buttons & 2) !== 0 ||
+        nativeEvent.button === 5 ||
+        nativeEvent.button === 2;
+
+      if (isBarrelErase) {
+        barrelErasingRef.current = true;
+        gestureStartStrokes.current = latestInkConfigRef.current.strokes;
+        liveStrokesRef.current = latestInkConfigRef.current.strokes;
+        lastErasePtRef.current = [firstPt[0], firstPt[1]];
+        gestureDirty.current = false;
+        setEraserCursor([firstPt[0], firstPt[1]]);
+        eraseAt(firstPt[0], firstPt[1], 'eraser-point');
+
+        const handleEraseMove = (ev: PointerEvent) => {
+          if (ev.pointerId !== targetPointerId) return;
+          lastPenActivityAtRef.current = Date.now();
+          const pt = computePt(ev, false);
+          setEraserCursor([pt[0], pt[1]]);
+          eraseAt(pt[0], pt[1], 'eraser-point');
+        };
+        const cleanupErase = () => {
+          window.removeEventListener('pointermove', handleEraseMove);
+          window.removeEventListener('pointerup', handleEraseUp);
+          window.removeEventListener('pointercancel', handleEraseCancel);
+          barrelErasingRef.current = false;
+          setEraserCursor(null);
+          if (activePenPointerId.current === targetPointerId) {
+            activePenPointerId.current = null;
+          }
+        };
+        const handleEraseUp = (ev: PointerEvent) => {
+          if (ev.pointerId !== targetPointerId) return;
+          cleanupErase();
+          if (gestureStartStrokes.current && gestureDirty.current) {
+            latestInkConfigRef.current.onChange(liveStrokesRef.current, true);
+          }
+          gestureStartStrokes.current = null;
+          lastErasePtRef.current = null;
+          gestureDirty.current = false;
+        };
+        const handleEraseCancel = (ev: PointerEvent) => {
+          if (ev.pointerId !== targetPointerId) return;
+          cleanupErase();
+          if (gestureStartStrokes.current && gestureDirty.current) {
+            liveStrokesRef.current = gestureStartStrokes.current;
+            latestInkConfigRef.current.onChange(gestureStartStrokes.current);
+          }
+          gestureStartStrokes.current = null;
+          lastErasePtRef.current = null;
+          gestureDirty.current = false;
+        };
+        window.addEventListener('pointermove', handleEraseMove);
+        window.addEventListener('pointerup', handleEraseUp);
+        window.addEventListener('pointercancel', handleEraseCancel);
+        return;
+      }
+
       latestInkConfigRef.current.onAutoExpand?.(firstPt[0], firstPt[1]);
       const collected: [number, number, number][] = [firstPt];
+      draftPointsRef.current = collected;
       setDraftPoints(collected);
 
+      let extRafId: number | null = null;
       const handleMove = (ev: PointerEvent) => {
         if (ev.pointerId !== targetPointerId) return;
         lastPenActivityAtRef.current = Date.now();
@@ -301,10 +361,22 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
         }
         const lastPt = collected[collected.length - 1]!;
         latestInkConfigRef.current.onAutoExpand?.(lastPt[0], lastPt[1]);
-        setDraftPoints([...collected]);
+        draftPointsRef.current = collected;
+        if (extRafId === null) {
+          extRafId = requestAnimationFrame(() => {
+            extRafId = null;
+            if (draftPointsRef.current === collected) {
+              setDraftPoints([...collected]);
+            }
+          });
+        }
       };
 
       const cleanup = () => {
+        if (extRafId !== null) {
+          cancelAnimationFrame(extRafId);
+          extRafId = null;
+        }
         window.removeEventListener('pointermove', handleMove);
         window.removeEventListener('pointerup', handleUp);
         window.removeEventListener('pointercancel', handleCancel);
@@ -468,22 +540,36 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
     }, [active, selectedIds, strokes]);
 
     useEffect(() => {
-      const clearStuckPen = (ev: PointerEvent) => {
+      const clearStuckPointer = (ev: PointerEvent) => {
         if (ev.pointerType === 'pen' && activePenPointerId.current === ev.pointerId) {
           activePenPointerId.current = null;
           lastPenActivityAtRef.current = Date.now();
         }
+        if (ev.pointerType === 'touch') {
+          twoFingerScroll.current.pointers.delete(ev.pointerId);
+          if (activeTouchStrokePointerId.current === ev.pointerId) {
+            activeTouchStrokePointerId.current = null;
+          }
+          if (twoFingerScroll.current.pointers.size === 0) {
+            twoFingerScroll.current.lastMidX = null;
+            twoFingerScroll.current.lastMidY = null;
+          }
+        }
       };
-      const clearAllPen = () => {
+      const clearAllPointers = () => {
         activePenPointerId.current = null;
+        activeTouchStrokePointerId.current = null;
+        twoFingerScroll.current.pointers.clear();
+        twoFingerScroll.current.lastMidX = null;
+        twoFingerScroll.current.lastMidY = null;
       };
-      window.addEventListener('pointerup', clearStuckPen);
-      window.addEventListener('pointercancel', clearStuckPen);
-      window.addEventListener('blur', clearAllPen);
+      window.addEventListener('pointerup', clearStuckPointer);
+      window.addEventListener('pointercancel', clearStuckPointer);
+      window.addEventListener('blur', clearAllPointers);
       return () => {
-        window.removeEventListener('pointerup', clearStuckPen);
-        window.removeEventListener('pointercancel', clearStuckPen);
-        window.removeEventListener('blur', clearAllPen);
+        window.removeEventListener('pointerup', clearStuckPointer);
+        window.removeEventListener('pointercancel', clearStuckPointer);
+        window.removeEventListener('blur', clearAllPointers);
         if (draftRafIdRef.current !== null) {
           cancelAnimationFrame(draftRafIdRef.current);
         }
@@ -532,7 +618,7 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
       return false;
     };
 
-    const eraserRadius = tool === 'eraser-point' ? 11 : 13;
+    const eraserRadius = barrelErasingRef.current || tool === 'eraser-point' ? 11 : 13;
 
     const eraseAt = (x: number, y: number, mode: 'eraser-stroke' | 'eraser-point') => {
       const prev = lastErasePtRef.current ?? [x, y];
@@ -557,23 +643,18 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
     const onPointerDown = (e: React.PointerEvent) => {
       if (!isDrawingToolActive) return;
       if (e.pointerType === 'touch') {
+        // In Stylus-Only mode (palmRejection = true), NEVER capture touch!
+        // Combined with touch-action: pan-x pan-y pinch-zoom on the SVG, Android & Windows
+        // provide buttery-smooth 60fps native inertial finger scrolling while hardware stylus draws!
+        if (palmRejection) {
+          return;
+        }
         twoFingerScroll.current.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
         if (twoFingerScroll.current.pointers.size >= 2) {
           const pts = Array.from(twoFingerScroll.current.pointers.values());
           twoFingerScroll.current.lastMidX = (pts[0]!.x + pts[1]!.x) / 2;
           twoFingerScroll.current.lastMidY = (pts[0]!.y + pts[1]!.y) / 2;
           cancelInFlightTouchDraft();
-          return;
-        }
-        // Single-finger smooth scroll when "قلم" (palmRejection) mode is ON!
-        if (palmRejection) {
-          try {
-            e.currentTarget.setPointerCapture(e.pointerId);
-          } catch {
-            // ignore
-          }
-          twoFingerScroll.current.lastMidX = e.clientX;
-          twoFingerScroll.current.lastMidY = e.clientY;
           return;
         }
       }
@@ -597,7 +678,7 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
         lastErasePtRef.current = [pt[0], pt[1]];
         gestureDirty.current = false;
         setEraserCursor([pt[0], pt[1]]);
-        eraseAt(pt[0], pt[1], 'eraser-stroke');
+        eraseAt(pt[0], pt[1], 'eraser-point');
         return;
       }
 
@@ -638,27 +719,15 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
 
     const onPointerMove = (e: React.PointerEvent) => {
       if (!isDrawingToolActive) return;
-      if (e.pointerType === 'touch' && twoFingerScroll.current.pointers.has(e.pointerId)) {
-        twoFingerScroll.current.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-        if (twoFingerScroll.current.pointers.size >= 2) {
-          // Let FreeformCanvas's unified 2-finger pinch-zoom + pan handler smoothly drive zoom & scroll!
-          cancelInFlightTouchDraft();
-          return;
-        }
-        // Smooth single-finger pan when "قلم" (palmRejection) mode is ON and pen is not down!
-        if (
-          palmRejection &&
-          activePenPointerId.current === null &&
-          twoFingerScroll.current.lastMidX !== null &&
-          twoFingerScroll.current.lastMidY !== null
-        ) {
-          const dx = twoFingerScroll.current.lastMidX - e.clientX;
-          const dy = twoFingerScroll.current.lastMidY - e.clientY;
-          const scroller = svgRef.current?.closest('.overflow-auto');
-          if (scroller) scroller.scrollBy(dx, dy);
-          twoFingerScroll.current.lastMidX = e.clientX;
-          twoFingerScroll.current.lastMidY = e.clientY;
-          return;
+      if (e.pointerType === 'touch') {
+        if (palmRejection) return;
+        if (twoFingerScroll.current.pointers.has(e.pointerId)) {
+          twoFingerScroll.current.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (twoFingerScroll.current.pointers.size >= 2) {
+            // Let FreeformCanvas's native non-passive 2-finger pinch-zoom + pan handler drive zoom & scroll
+            cancelInFlightTouchDraft();
+            return;
+          }
         }
       }
       if (e.pointerType === 'touch' && (e.width > (palmRejection ? 42 : 120) || e.height > (palmRejection ? 42 : 120))) {
@@ -673,7 +742,7 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
       if (barrelErasingRef.current || isPenBarrelEraser(e)) {
         setEraserCursor([pt[0], pt[1]]);
         if (barrelErasingRef.current || e.buttons > 0 || e.pressure > 0) {
-          eraseAt(pt[0], pt[1], 'eraser-stroke');
+          eraseAt(pt[0], pt[1], 'eraser-point');
         }
         return;
       }
@@ -949,10 +1018,15 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
           }}
           style={{
             overflow: 'visible',
+            touchAction: isDrawingToolActive
+              ? palmRejection
+                ? 'pan-x pan-y pinch-zoom'
+                : 'none'
+              : undefined,
             ...(printMetrics ? { width: '100%', height: printMetrics.height } : {}),
           }}
           className={`absolute inset-0 h-full w-full ${
-            isDrawingToolActive ? 'z-40 cursor-crosshair touch-none' : 'pointer-events-none z-10'
+            isDrawingToolActive ? 'z-40 cursor-crosshair' : 'pointer-events-none z-10'
           }`}
         >
           <g transform={!printMetrics && rtlOffsetX !== 0 ? `translate(${rtlOffsetX}, 0)` : undefined}>
@@ -995,13 +1069,13 @@ export const InkCanvas = React.forwardRef<InkCanvasHandle, InkCanvasProps>(
                   cy={eraserCursor[1]}
                   r={eraserRadius}
                   fill={
-                    tool === 'eraser-point'
+                    barrelErasingRef.current || tool === 'eraser-point'
                       ? 'rgba(236, 72, 153, 0.12)'
                       : 'rgba(244, 63, 94, 0.10)'
                   }
-                  stroke={tool === 'eraser-point' ? '#ec4899' : '#f43f5e'}
+                  stroke={barrelErasingRef.current || tool === 'eraser-point' ? '#ec4899' : '#f43f5e'}
                   strokeWidth={1.5}
-                  strokeDasharray={tool === 'eraser-stroke' ? '3 2' : undefined}
+                  strokeDasharray={!barrelErasingRef.current && tool === 'eraser-stroke' ? '3 2' : undefined}
                   pointerEvents="none"
                 />
               )}

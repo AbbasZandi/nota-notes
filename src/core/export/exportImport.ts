@@ -1,6 +1,14 @@
 import DOMPurify from 'dompurify';
-import type { CalendarMeeting, Notebook, Page, Section, SectionGroup } from '@core/models/types';
+import type {
+  CalendarMeeting,
+  LearnedInkSample,
+  Notebook,
+  Page,
+  Section,
+  SectionGroup,
+} from '@core/models/types';
 import type { TaskItem } from '@store/useTaskStore';
+import type { SettingsSnapshot } from '@store/useSettingsStore';
 
 export interface BackupAssetBlob {
   hash: string;
@@ -8,43 +16,138 @@ export interface BackupAssetBlob {
   base64: string;
 }
 
+export interface BackupCounts {
+  notebooks: number;
+  sections: number;
+  pages: number;
+  meetings: number;
+  tasks: number;
+  assets: number;
+  inkSamples?: number;
+}
+
 export interface FullBackupBundle {
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
   exportedAt: string;
   app?: 'nota';
-  counts?: {
-    notebooks: number;
-    sections: number;
-    pages: number;
-    meetings: number;
-    tasks: number;
-    assets: number;
-  };
+  checksum?: string;
+  counts?: BackupCounts;
   notebooks: Notebook[];
   sectionGroups: SectionGroup[];
   sections: Section[];
   pages: Page[];
   meetings?: CalendarMeeting[];
   tasks?: TaskItem[];
+  inkSamples?: LearnedInkSample[];
+  settings?: Partial<SettingsSnapshot>;
   assets?: BackupAssetBlob[];
 }
 
-export function exportBackupJson(data: Omit<FullBackupBundle, 'schemaVersion' | 'exportedAt'>): string {
+export type BackupPayloadInput = Omit<
+  FullBackupBundle,
+  'schemaVersion' | 'exportedAt' | 'checksum' | 'counts'
+>;
+
+function fallbackHashHex(text: string): string {
+  // Deterministic 64-bit FNV-1a pair fallback when WebCrypto subtle is unavailable (e.g. non-HTTPS webview)
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `fnv-${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+export async function computeChecksumHex(text: string): Promise<string> {
+  try {
+    if (typeof crypto !== 'undefined' && crypto.subtle) {
+      const bytes = new TextEncoder().encode(text);
+      const digest = await crypto.subtle.digest('SHA-256', bytes);
+      return Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    }
+  } catch {
+    // fallback below
+  }
+  return fallbackHashHex(text);
+}
+
+function buildCanonicalPayloadForChecksum(bundle: FullBackupBundle): string {
+  return JSON.stringify({
+    schemaVersion: bundle.schemaVersion,
+    exportedAt: bundle.exportedAt,
+    app: bundle.app ?? 'nota',
+    counts: bundle.counts,
+    notebooks: bundle.notebooks,
+    sectionGroups: bundle.sectionGroups,
+    sections: bundle.sections,
+    pages: bundle.pages,
+    meetings: bundle.meetings ?? [],
+    tasks: bundle.tasks ?? [],
+    inkSamples: bundle.inkSamples ?? [],
+    settings: bundle.settings ?? null,
+    assets: bundle.assets ?? [],
+  });
+}
+
+function buildCounts(data: {
+  notebooks: Notebook[];
+  sections: Section[];
+  pages: Page[];
+  meetings?: CalendarMeeting[];
+  tasks?: TaskItem[];
+  assets?: BackupAssetBlob[];
+  inkSamples?: LearnedInkSample[];
+}): BackupCounts {
+  return {
+    notebooks: data.notebooks.length,
+    sections: data.sections.length,
+    pages: data.pages.length,
+    meetings: data.meetings?.length ?? 0,
+    tasks: data.tasks?.length ?? 0,
+    assets: data.assets?.length ?? 0,
+    inkSamples: data.inkSamples?.length ?? 0,
+  };
+}
+
+export function exportBackupJson(data: BackupPayloadInput): string {
   const bundle: FullBackupBundle = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     exportedAt: new Date().toISOString(),
     app: 'nota',
-    counts: {
-      notebooks: data.notebooks.length,
-      sections: data.sections.length,
-      pages: data.pages.length,
-      meetings: data.meetings?.length ?? 0,
-      tasks: data.tasks?.length ?? 0,
-      assets: data.assets?.length ?? 0,
-    },
+    counts: buildCounts(data),
     ...data,
   };
   return JSON.stringify(bundle, null, 2);
+}
+
+export async function exportBackupBundleAsync(data: BackupPayloadInput): Promise<string> {
+  const baseBundle: FullBackupBundle = {
+    schemaVersion: 2,
+    exportedAt: new Date().toISOString(),
+    app: 'nota',
+    counts: buildCounts(data),
+    notebooks: data.notebooks,
+    sectionGroups: data.sectionGroups,
+    sections: data.sections,
+    pages: data.pages,
+    meetings: data.meetings ?? [],
+    tasks: data.tasks ?? [],
+    inkSamples: data.inkSamples ?? [],
+    settings: data.settings,
+    assets: data.assets ?? [],
+  };
+  const checksum = await computeChecksumHex(buildCanonicalPayloadForChecksum(baseBundle));
+  const verifiedBundle: FullBackupBundle = {
+    ...baseBundle,
+    checksum,
+  };
+  return JSON.stringify(verifiedBundle, null, 2);
 }
 
 function sanitizeBackupPage(p: Page): Page {
@@ -74,7 +177,7 @@ export function parseBackupJson(raw: string): FullBackupBundle {
     throw new Error('ساختار فایل پشتیبان JSON آسیب‌دیده یا نامعتبر است.');
   }
   if (
-    parsed.schemaVersion !== 1 ||
+    (parsed.schemaVersion !== 1 && parsed.schemaVersion !== 2) ||
     !Array.isArray(parsed.notebooks) ||
     !Array.isArray(parsed.sections) ||
     !Array.isArray(parsed.pages)
@@ -89,24 +192,68 @@ export function parseBackupJson(raw: string): FullBackupBundle {
         (a) => a && typeof a.hash === 'string' && typeof a.base64 === 'string' && a.base64.length > 0,
       )
     : [];
+  const safeMeetings = Array.isArray(parsed.meetings)
+    ? parsed.meetings.filter((m) => m && typeof m.id === 'string')
+    : [];
+  const safeTasks = Array.isArray(parsed.tasks)
+    ? parsed.tasks.filter((t) => t && typeof t.id === 'string')
+    : [];
+  const safeInkSamples = Array.isArray(parsed.inkSamples)
+    ? parsed.inkSamples.filter((s) => s && typeof s.id === 'string' && typeof s.label === 'string')
+    : [];
+
   return {
-    schemaVersion: 1,
+    schemaVersion: parsed.schemaVersion,
     exportedAt: parsed.exportedAt ?? new Date().toISOString(),
     app: 'nota',
+    checksum: typeof parsed.checksum === 'string' ? parsed.checksum : undefined,
+    counts: parsed.counts,
     notebooks: safeNotebooks,
     sectionGroups: Array.isArray(parsed.sectionGroups)
       ? parsed.sectionGroups.filter((g) => g && typeof g.id === 'string')
       : [],
     sections: safeSections,
     pages: safePages,
-    meetings: Array.isArray(parsed.meetings)
-      ? parsed.meetings.filter((m) => m && typeof m.id === 'string')
-      : [],
-    tasks: Array.isArray(parsed.tasks)
-      ? parsed.tasks.filter((t) => t && typeof t.id === 'string')
-      : [],
+    meetings: safeMeetings,
+    tasks: safeTasks,
+    inkSamples: safeInkSamples,
+    settings:
+      parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : undefined,
     assets: safeAssets,
   };
+}
+
+export async function parseAndVerifyBackupJsonAsync(raw: string): Promise<FullBackupBundle> {
+  const cleaned = raw.replace(/^\uFEFF/, '').replace(/\0+$/g, '').trim();
+  const bundle = parseBackupJson(cleaned);
+
+  if (bundle.counts) {
+    if (
+      bundle.notebooks.length !== bundle.counts.notebooks ||
+      bundle.sections.length !== bundle.counts.sections ||
+      bundle.pages.length !== bundle.counts.pages ||
+      (bundle.meetings?.length ?? 0) !== bundle.counts.meetings ||
+      (bundle.tasks?.length ?? 0) !== bundle.counts.tasks ||
+      (bundle.assets?.length ?? 0) !== bundle.counts.assets
+    ) {
+      throw new Error(
+        'تعداد رکوردهای فایل پشتیبان با خلاصه ثبت‌شده همخوانی ندارد (احتمال ناقص بودن فایل).',
+      );
+    }
+  }
+
+  if (bundle.schemaVersion === 2 && bundle.checksum) {
+    // Re-parse original raw fields for exact checksum comparison before sanitization defaults
+    const rawObj = JSON.parse(cleaned) as FullBackupBundle;
+    const expected = await computeChecksumHex(buildCanonicalPayloadForChecksum(rawObj));
+    if (expected !== bundle.checksum) {
+      throw new Error(
+        'امضای یکپارچگی (SHA-256) فایل پشتیبان نامعتبر است؛ فایل ممکن است آسیب دیده یا دستکاری شده باشد.',
+      );
+    }
+  }
+
+  return bundle;
 }
 
 function applyTextMarks(text: string, marks?: Array<{ type?: string; attrs?: { href?: string } }>): string {

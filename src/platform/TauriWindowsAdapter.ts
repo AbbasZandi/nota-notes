@@ -61,6 +61,17 @@ class TauriStoragePort implements StoragePort {
     await invoke('db_delete_item', { collection, id });
   }
 
+  async replaceCollection<T extends { id: string }>(collection: string, items: T[]): Promise<void> {
+    await invoke('db_replace_collection', {
+      collection,
+      items: items.map((item) => [item.id, JSON.stringify(item)]),
+    });
+  }
+
+  async checkpoint(): Promise<void> {
+    await invoke('db_checkpoint');
+  }
+
   async indexPageFts(
     pageId: string,
     sectionId: string,
@@ -276,15 +287,29 @@ export class TauriWindowsAdapter implements PlatformAdapter {
   dialogs: DialogsPort = {
     async pickFiles(options?: { accept?: string[]; multiple?: boolean }) {
       // On Android, plugin-dialog returns content:// URIs that std::fs::read cannot open.
-      // Use the native WebView file input so Android opens Gallery/Files and hands us exact bytes & MIME type.
+      // Use the native WebView file input with a focus-based cancel guard so canceling never hangs.
       if (isAndroidHost()) {
         return new Promise((resolve) => {
+          let settled = false;
+          const finish = (res: Array<{ name: string; mimeType: string; bytes: Uint8Array }>) => {
+            if (settled) return;
+            settled = true;
+            window.removeEventListener('focus', onWindowFocus);
+            resolve(res);
+          };
           const input = document.createElement('input');
           input.type = 'file';
           input.multiple = Boolean(options?.multiple);
           if (options?.accept?.length) {
             input.accept = options.accept.join(',');
           }
+          const onWindowFocus = () => {
+            setTimeout(() => {
+              if (!settled && (!input.files || input.files.length === 0)) {
+                finish([]);
+              }
+            }, 600);
+          };
           input.onchange = async () => {
             const files = Array.from(input.files ?? []);
             const results = await Promise.all(
@@ -294,9 +319,10 @@ export class TauriWindowsAdapter implements PlatformAdapter {
                 bytes: new Uint8Array(await f.arrayBuffer()),
               })),
             );
-            resolve(results);
+            finish(results);
           };
-          input.oncancel = () => resolve([]);
+          input.oncancel = () => finish([]);
+          window.addEventListener('focus', onWindowFocus);
           input.click();
         });
       }
@@ -321,19 +347,43 @@ export class TauriWindowsAdapter implements PlatformAdapter {
     async saveFile(defaultName: string, content: Uint8Array | string, filters?: { name: string; extensions: string[] }[]): Promise<boolean> {
       const bytes = typeof content === 'string' ? new TextEncoder().encode(content) : content;
       if (isAndroidHost()) {
-        try {
-          const copy = new Uint8Array(bytes.byteLength);
-          copy.set(bytes);
-          const url = URL.createObjectURL(new Blob([copy.buffer]));
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = defaultName;
-          a.click();
-          setTimeout(() => URL.revokeObjectURL(url), 4000);
-          return true;
-        } catch {
-          return false;
+        // Use native Android SAF (ACTION_CREATE_DOCUMENT) bridge in MainActivity.kt!
+        const win = window as unknown as {
+          NotaAndroidFiles?: {
+            saveFileBase64: (fileName: string, mimeType: string, base64Data: string, requestId: string) => void;
+          };
+        };
+        if (win.NotaAndroidFiles?.saveFileBase64) {
+          const mime = defaultName.toLowerCase().endsWith('.json')
+            ? 'application/json'
+            : defaultName.toLowerCase().endsWith('.md')
+              ? 'text/markdown'
+              : 'application/octet-stream';
+          // Convert Uint8Array to base64 in chunks to avoid call-stack overflow on large backups
+          const chunkSize = 0x8000;
+          const parts: string[] = [];
+          for (let i = 0; i < bytes.length; i += chunkSize) {
+            parts.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+          }
+          const b64 = btoa(parts.join(''));
+          const reqId = `save_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+          return new Promise<boolean>((resolve) => {
+            const onResult = (ev: Event) => {
+              const detail = (ev as CustomEvent<{ requestId?: string; ok?: boolean }>).detail;
+              if (detail?.requestId !== reqId) return;
+              window.removeEventListener('nota:android-save-result', onResult);
+              clearTimeout(timer);
+              resolve(Boolean(detail?.ok));
+            };
+            const timer = setTimeout(() => {
+              window.removeEventListener('nota:android-save-result', onResult);
+              resolve(false);
+            }, 120_000);
+            window.addEventListener('nota:android-save-result', onResult);
+            win.NotaAndroidFiles!.saveFileBase64(defaultName, mime, b64, reqId);
+          });
         }
+        return false;
       }
       const path = await save({ defaultPath: defaultName, filters });
       if (!path) return false;

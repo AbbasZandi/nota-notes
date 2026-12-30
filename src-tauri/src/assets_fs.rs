@@ -1,7 +1,7 @@
 use image::ImageReader;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
@@ -91,8 +91,29 @@ pub fn save_bytes_to_dir(
     let hash = hex::encode(hasher.finalize());
 
     let target = dir.join(&hash);
-    if !target.exists() {
-        std::fs::write(&target, &final_bytes).map_err(|e| format!("Failed to write asset: {e}"))?;
+    let needs_write = match std::fs::metadata(&target) {
+        Ok(m) => m.len() == 0,
+        Err(_) => true,
+    };
+    if needs_write {
+        let tmp_name = format!("{}.{}.tmp", hash, uuid::Uuid::new_v4().simple());
+        let tmp_path = dir.join(tmp_name);
+        let write_res = (|| -> std::io::Result<()> {
+            {
+                let mut f = std::fs::File::create(&tmp_path)?;
+                f.write_all(&final_bytes)?;
+                f.sync_all()?;
+            }
+            if target.exists() {
+                let _ = std::fs::remove_file(&target);
+            }
+            std::fs::rename(&tmp_path, &target)?;
+            Ok(())
+        })();
+        if let Err(e) = write_res {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!("Failed to write asset atomically: {e}"));
+        }
     }
 
     Ok(SavedAssetMeta {

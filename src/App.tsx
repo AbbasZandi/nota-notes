@@ -1,9 +1,8 @@
 import React, { Suspense, useEffect, useRef, useState } from 'react';
 import type { Editor } from '@tiptap/react';
 import { FilePlus } from 'lucide-react';
-import { getPlatform, isTauriRuntime } from '@platform/index';
-import { base64ToBytes, bytesToBase64 } from '@core/crypto/e2ee';
-import { formatJalaliDate, formatLocalYmd } from '@core/jalali/jalali';
+import { getPlatform } from '@platform/index';
+import { formatJalaliDate } from '@core/jalali/jalali';
 import { createId, type AttachmentRef, type CanvasImage } from '@core/models/types';
 import { playNotificationChime } from '@core/notifications/notificationSound';
 import {
@@ -14,11 +13,11 @@ import {
   type UpdateCheckResult,
 } from '@core/update/autoUpdater';
 import {
-  exportBackupJson,
-  exportPageToMarkdown,
-  parseBackupJson,
-  type BackupAssetBlob,
-} from '@core/export/exportImport';
+  exportActivePageMarkdown,
+  exportFullBackup,
+  importOneNoteIntoSection,
+  restoreFullBackup,
+} from '@core/export/backupService';
 import { breakHistoryCoalesce, useNotebookStore } from '@store/useNotebookStore';
 import { useSettingsStore, type NotificationPosition } from '@store/useSettingsStore';
 import { useSyncStore } from '@store/useSyncStore';
@@ -72,10 +71,10 @@ const MediaRecorderModal = React.lazy(() =>
 );
 
 const TOAST_POSITION_CLASSES: Record<NotificationPosition, string> = {
-  'bottom-right': 'bottom-5 right-5',
-  'bottom-left': 'bottom-5 left-5',
-  'top-right': 'top-5 right-5',
-  'top-left': 'top-5 left-5',
+  'bottom-right': 'bottom-16 right-4 md:bottom-5 md:right-5',
+  'bottom-left': 'bottom-16 left-4 md:bottom-5 md:left-5',
+  'top-right': 'top-5 right-4 md:right-5',
+  'top-left': 'top-5 left-4 md:left-5',
   'top-center': 'top-5 left-1/2 -translate-x-1/2',
 };
 
@@ -90,22 +89,15 @@ export const App: React.FC = () => {
     notificationPosition,
     autoSync,
   } = useSettingsStore();
-  const {
-    deviceId,
-    loadAll,
-    loaded,
-    notebooks,
-    sectionGroups,
-    sections,
-    pages,
-    selectedSectionId,
-    selectedPageId,
-    flushPendingSaves,
-    createPage,
-    selectPage,
-    updatePage,
-    importLocalEntities,
-  } = useNotebookStore();
+  const loadAll = useNotebookStore((s) => s.loadAll);
+  const loaded = useNotebookStore((s) => s.loaded);
+  const pages = useNotebookStore((s) => s.pages);
+  const selectedSectionId = useNotebookStore((s) => s.selectedSectionId);
+  const selectedPageId = useNotebookStore((s) => s.selectedPageId);
+  const flushPendingSaves = useNotebookStore((s) => s.flushPendingSaves);
+  const createPage = useNotebookStore((s) => s.createPage);
+  const selectPage = useNotebookStore((s) => s.selectPage);
+  const updatePage = useNotebookStore((s) => s.updatePage);
   const { initSync, providerKind, syncNow } = useSyncStore();
   const { loadMeetings } = useCalendarStore();
 
@@ -152,6 +144,7 @@ export const App: React.FC = () => {
     setInstallingUpdate(true);
     try {
       await useNotebookStore.getState().flushPendingSaves();
+      await getPlatform().storage.checkpoint?.();
       await downloadAndInstallAppUpdate(res);
     } catch (err) {
       setInstallingUpdate(false);
@@ -162,22 +155,39 @@ export const App: React.FC = () => {
     }
   };
 
-  // Automatic update check & direct background download/install when auto-update is enabled (Windows & Android)
+  // Automatic update check on startup — never kills the app unexpectedly; shows banner for 1-click safe install
   useEffect(() => {
     if (!getAutoCheckUpdates()) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-    const t = setTimeout(() => {
+    const timer = setTimeout(() => {
       void checkForAppUpdate().then((res) => {
         if (res.status === 'available') {
-          if (res.isDirectBinary && isTauriRuntime()) {
-            void runAutomaticUpdateInstall(res);
-          } else {
-            setAvailableUpdate(res);
-          }
+          setAvailableUpdate(res);
         }
       });
     }, 4500);
-    return () => clearTimeout(t);
+    return () => clearTimeout(timer);
+  }, []);
+
+  // Listen for Android native APK installer result so button state resets cleanly on cancel/error
+  useEffect(() => {
+    const onAndroidUpdate = (e: Event) => {
+      const detail = (e as CustomEvent<{ status?: string; message?: string }>).detail;
+      if (!detail) return;
+      if (detail.status === 'error' || detail.status === 'permission_requested') {
+        setInstallingUpdate(false);
+        if (detail.message) {
+          setToastNotification({
+            title: detail.status === 'error' ? 'خطا در به‌روزرسانی اندروید' : 'مجوز نصب برنامه',
+            body: detail.message,
+          });
+        }
+      } else if (detail.status === 'installing') {
+        setInstallingUpdate(false);
+      }
+    };
+    window.addEventListener('nota:android-update-result', onAndroidUpdate);
+    return () => window.removeEventListener('nota:android-update-result', onAndroidUpdate);
   }, []);
 
   const showAppNotification = (opts: {
@@ -245,7 +255,13 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     void loadAll().then(() =>
-      Promise.all([initSync(), loadMeetings(), useHandwritingStore.getState().loadSamples()]),
+      Promise.all([
+        initSync(),
+        loadMeetings(),
+        useTaskStore.getState().loadTasks(),
+        useSettingsStore.getState().loadSettingsFromDb(),
+        useHandwritingStore.getState().loadSamples(),
+      ]),
     );
   }, [initSync, loadAll, loadMeetings]);
 
@@ -788,39 +804,10 @@ export const App: React.FC = () => {
 
   const handleExportJson = async () => {
     try {
-      await flushPendingSaves();
-      const assetMap = new Map<string, string>();
-      for (const p of pages) {
-        for (const a of p.attachments ?? []) assetMap.set(a.hash, a.mimeType);
-        for (const im of p.canvasImages ?? []) assetMap.set(im.hash, im.mimeType);
+      const res = await exportFullBackup();
+      if (res.completed) {
+        setToastNotification({ title: res.title, body: res.message });
       }
-      const assets: BackupAssetBlob[] = [];
-      for (const [hash, mimeType] of assetMap.entries()) {
-        const bytes = await getPlatform().fileSystem.readAsset(hash);
-        if (bytes) {
-          assets.push({ hash, mimeType, base64: bytesToBase64(bytes) });
-        }
-      }
-      const meetings = useCalendarStore.getState().meetings;
-      const tasks = useTaskStore.getState().tasks;
-      const json = exportBackupJson({
-        notebooks,
-        sectionGroups,
-        sections,
-        pages,
-        meetings,
-        tasks,
-        assets,
-      });
-      await getPlatform().dialogs.saveFile(
-        `nota-backup-${formatLocalYmd()}.json`,
-        json,
-        [{ name: 'JSON Backup', extensions: ['json'] }],
-      );
-      setToastNotification({
-        title: 'پشتیبان‌گیری انجام شد',
-        body: `${pages.length} صفحه، ${notebooks.length} دفترچه و ${assets.length} فایل ذخیره شد.`,
-      });
     } catch (err) {
       setToastNotification({
         title: 'خطا در پشتیبان‌گیری',
@@ -830,54 +817,11 @@ export const App: React.FC = () => {
   };
 
   const handleImportJson = async () => {
-    const files = await getPlatform().dialogs.pickFiles({ accept: ['.json'], multiple: false });
-    const file = files[0];
-    if (!file) return;
     try {
-      const bundle = parseBackupJson(new TextDecoder().decode(file.bytes));
-      const hashRemap = new Map<string, string>();
-      let restoredAssets = 0;
-      for (const asset of bundle.assets ?? []) {
-        const saved = await getPlatform().fileSystem.saveAsset(
-          base64ToBytes(asset.base64),
-          asset.mimeType,
-          false,
-        );
-        restoredAssets += 1;
-        if (asset.hash && saved.hash !== asset.hash) {
-          hashRemap.set(asset.hash, saved.hash);
-        }
+      const res = await restoreFullBackup('merge');
+      if (res.completed) {
+        setToastNotification({ title: res.title, body: res.message });
       }
-      const remappedPages =
-        hashRemap.size > 0
-          ? bundle.pages.map((p) => ({
-              ...p,
-              attachments: p.attachments.map((a) => ({
-                ...a,
-                hash: hashRemap.get(a.hash) ?? a.hash,
-              })),
-              canvasImages: (p.canvasImages ?? []).map((im) => ({
-                ...im,
-                hash: hashRemap.get(im.hash) ?? im.hash,
-              })),
-            }))
-          : bundle.pages;
-      await importLocalEntities({
-        notebooks: bundle.notebooks,
-        sectionGroups: bundle.sectionGroups,
-        sections: bundle.sections,
-        pages: remappedPages,
-      });
-      if (bundle.meetings && bundle.meetings.length > 0) {
-        await useCalendarStore.getState().mergeMeetings(bundle.meetings);
-      }
-      if (bundle.tasks && bundle.tasks.length > 0) {
-        useTaskStore.getState().mergeTasks(bundle.tasks);
-      }
-      setToastNotification({
-        title: 'بازیابی پشتیبان انجام شد',
-        body: `${bundle.notebooks.length} دفترچه، ${bundle.pages.length} صفحه، ${restoredAssets} فایل، ${bundle.meetings?.length ?? 0} جلسه و ${bundle.tasks?.length ?? 0} تسک بازیابی شد.`,
-      });
     } catch (err) {
       setToastNotification({
         title: 'خطا در بازیابی پشتیبان',
@@ -887,41 +831,11 @@ export const App: React.FC = () => {
   };
 
   const handleImportOneNote = async () => {
-    const activeNbIds = new Set(notebooks.filter((n) => !n.deleted).map((n) => n.id));
-    const targetSecId =
-      selectedSectionId ??
-      sections.find((s) => !s.deleted && activeNbIds.has(s.notebookId))?.id;
-    if (!targetSecId) return;
-    const files = await getPlatform().dialogs.pickFiles({
-      accept: ['.html', '.htm', '.mht', '.mhtml', '.one', '.onepkg'],
-      multiple: false,
-    });
-    const file = files[0];
-    if (!file) return;
     try {
-      const { importOneNoteFile } = await import('@core/export/oneNoteImport');
-      const maxOrder = pages
-        .filter((p) => p.sectionId === targetSecId)
-        .reduce((m, p) => Math.max(m, p.order), -1);
-      const result = await importOneNoteFile(
-        file.name,
-        file.bytes,
-        targetSecId,
-        deviceId || 'desktop-import',
-        (data, mimeType, optimize) =>
-          getPlatform().fileSystem.saveAsset(data, mimeType, optimize),
-      );
-      const orderedPages = result.pages.map((p, idx) => ({ ...p, order: maxOrder + 1 + idx }));
-      await importLocalEntities({ pages: orderedPages });
-      if (orderedPages[0]) {
-        selectPage(orderedPages[0].id);
+      const res = await importOneNoteIntoSection();
+      if (res.completed) {
+        setToastNotification({ title: res.title, body: res.message });
       }
-      setToastNotification({
-        title: 'وارد کردن از OneNote',
-        body:
-          result.warnings[0] ||
-          `صفحه «${orderedPages[0]?.title || file.name}» با موفقیت اضافه شد.`,
-      });
     } catch (err) {
       setToastNotification({
         title: 'خطا در وارد کردن فایل OneNote',
@@ -999,11 +913,10 @@ export const App: React.FC = () => {
 
   const handleExportMarkdown = async () => {
     if (!activePage) return;
-    await flushPendingSaves();
-    const md = exportPageToMarkdown(activePage);
-    await getPlatform().dialogs.saveFile(`${activePage.title || 'note'}.md`, md, [
-      { name: 'Markdown', extensions: ['md'] },
-    ]);
+    const res = await exportActivePageMarkdown(activePage);
+    if (res.completed) {
+      setToastNotification({ title: res.title, body: res.message });
+    }
   };
 
   if (!loaded) {
@@ -1278,7 +1191,7 @@ export const App: React.FC = () => {
       )}
       {toastNotification && (
         <div
-          className={`animate-modal-pop fixed z-[140] flex max-w-sm items-start gap-3 rounded-2xl border border-indigo-300 bg-indigo-50 px-4 py-3 text-indigo-950 shadow-2xl dark:border-indigo-700 dark:bg-indigo-950 dark:text-indigo-100 ${TOAST_POSITION_CLASSES[notificationPosition]}`}
+          className={`no-print animate-modal-pop fixed z-[140] flex max-w-sm items-start gap-3 rounded-2xl border border-indigo-300 bg-indigo-50 px-4 py-3 text-indigo-950 shadow-2xl dark:border-indigo-700 dark:bg-indigo-950 dark:text-indigo-100 ${TOAST_POSITION_CLASSES[notificationPosition]}`}
         >
           <div className="min-w-0 flex-1">
             <div className="text-xs font-bold">{toastNotification.title}</div>
